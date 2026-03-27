@@ -27,6 +27,8 @@ The project targets **offline calibration**, **model comparison**, **dataset ben
 - [Understanding quality signals](#understanding-quality-signals)
 - [Troubleshooting](#troubleshooting)
 - [Development](#development-workflow)
+- [Contributing](CONTRIBUTING.md)
+- [Changelog](CHANGELOG.md)
 - [Extending the system](#extending-the-system)
 - [License](#license)
 
@@ -90,6 +92,26 @@ python -m calibcore_gui
 pip install pre-commit
 pre-commit install
 pre-commit run --all-files
+```
+
+### Golden paths (copy-paste)
+
+**Checkerboard** (bundled images):
+
+```bash
+./build/default/CalibCore \
+  --config tests/test_images/run_checkerboard.yaml \
+  --image tests/test_images/Checkerboard
+```
+
+**ChArUco** — use `tests/test_images/run_charuco.yaml` and point `--image` at a folder of your captures (no ChArUco set is bundled; geometry must match `target_geometry` and `paths.target_config`).
+
+**Compare all models** — start from a working single-model config, set `mode: compare-all` and enable `pipeline.debug` if you want `outputs/calibration_model_comparison.json`:
+
+```bash
+./build/default/CalibCore --dump-default-config > /tmp/compare.yaml
+# Edit /tmp/compare.yaml: set mode: compare-all, modules, paths, target_geometry, pipeline.debug: true
+./build/default/CalibCore --config /tmp/compare.yaml --image tests/test_images/Checkerboard
 ```
 
 ---
@@ -251,7 +273,7 @@ Use a single **OpenCV FileStorage**-compatible **YAML or JSON** file (`--config`
 | `modules` | `target`, `camera_model`, `solver`, `eeprom_layout` |
 | `paths` | `image_input`, `images_dir` (optional legacy), `target_config` |
 | `target_geometry` | `rows`, `cols`, `square_size` |
-| `solver` | iterations, robust loss, focal/skew/distortion bounds, outlier rejection, **Ceres** mirror keys |
+| `solver` | iterations, robust loss, focal/skew/distortion bounds, per-point outlier pass, optional whole-frame outlier rejection ([`docs/frame_outlier_rejection.md`](docs/frame_outlier_rejection.md)), **Ceres** mirror keys |
 | `pipeline` | `log_level`, `debug`, `detection_timeout_ms`, `parallel_detections`, `detect_workers`, frame cache, optional **`frame_quality`**, optional **`checkerboard`** |
 
 **Legacy flat keys** at the file root remain supported for older experiment files.
@@ -263,6 +285,8 @@ Generate a default template (values only, minimal comments):
 ```
 
 **Commented reference (every key explained):** [`configs/calibration_run_config_reference.yaml`](configs/calibration_run_config_reference.yaml).
+
+**Whole-frame outlier rejection** (optional; drop bad views then re-solve): **[`docs/frame_outlier_rejection.md`](docs/frame_outlier_rejection.md)**.
 
 **Per-target examples** (ready-to-edit `run_<target>.yaml` files for manual runs): [`tests/test_images/README.md`](tests/test_images/README.md#per-target-sample-run-configs-run_targetyaml).
 
@@ -412,6 +436,21 @@ Set `mode: compare-all` and `pipeline.debug: 1` in the YAML, then:
 ./build/default/CalibCore --config compare_all.yaml --image ./images
 ```
 
+### Validate baseline intrinsics on new images (e.g. accelerated life)
+
+After a normal calibration you have **`outputs/calibration_result.json`**. To score **new** captures (same target geometry and **`modules.camera_model`**) using those **stored** intrinsics and distortion—optimizing only per-frame poses—use **`mode: validate-intrinsics`** and point **`paths.reference_calibration_json`** at the baseline JSON. The report’s RMS / max reprojection error and **`reprojectionResiduals`** describe how well the legacy model fits the new data; **EEPROM is not written** in this mode.
+
+```yaml
+mode: validate-intrinsics
+paths:
+  reference_calibration_json: /path/to/baseline/calibration_result.json
+modules:
+  camera_model: pinhole_radtan_dual   # must match intrinsicModelId in the JSON
+  # ... same target and geometry as baseline ...
+```
+
+Use the **same image resolution** as the baseline calibration (intrinsics are in pixel units). If you change resolution, rescale **`fx`/`fy`/`cx`/`cy`** in a copy of the JSON or run a fresh calibration at the new size.
+
 ---
 
 ## Scripts and benchmarks
@@ -461,6 +500,19 @@ Full commands and paths: **`tests/test_images/synthetic/README.md`**.
 - Use **`coverage_map.png`** (debug) to verify spatial coverage.
 - **`report.txt`** in `viz/` aggregates detection and solver context.
 - Dataset quality (poses, lighting, target dimensions) dominates; tuning the optimizer cannot fix bad data.
+
+### Intrinsic uncertainty (optional, `solver.compute_intrinsic_covariance: 1`)
+
+When enabled, the Ceres solver requests a **marginal covariance** of the **intrinsics** and **forward distortion** parameters after the final bundle-adjustment solve (Gauss–Newton / Levenberg–Marquardt approximation). The report JSON includes `intrinsicUncertainty` with approximate **one-sigma standard errors** (`fxStdDev`, `fyStdDev`, `cxStdDev`, `cyStdDev`, `skewStdDev`, `forwardDistortionStdDev`) and `intrinsicsStdDevSpreadRatio`.
+
+**How to interpret**
+
+- **Standard errors** — Square roots of the diagonal of the **marginal covariance** block for those parameters. **Smaller** values usually mean the data informed that parameter more tightly **in this parameterization and gauge**. They are **not** a substitute for a full metrology study; they depend on the Ceres formulation (numeric differentiation, bounds, robust loss).
+- **Gauge** — Bundle adjustment has **unobservable directions** (similarity / coordinate freedom) unless fixed by constraints. Bounds and the Schur structure affect whether the covariance is numerically well-defined. If `valid` is **false**, read **`failureReason`** (often singular or ill-conditioned information). **Pose-only** solves (`fix_intrinsics_and_distortion`) skip covariance for intrinsics by design.
+- **`intrinsicsStdDevSpreadRatio`** — `max(std dev) / min(std dev)` over the five intrinsic parameters. A **large** ratio suggests **uneven observability** (some parameters much less constrained than others), which can happen with **degenerate motion** or **poor coverage**—often worth combining with coverage maps and RMS, not used alone as pass/fail.
+- **Downstream use** — Your host system can combine these with reprojection RMS, coverage, and plant limits; CalibCore does not apply pass/fail.
+
+**Cost** — Extra linear-algebra work after the solve; leave off (`0`, default) unless you need the diagnostics.
 
 ---
 

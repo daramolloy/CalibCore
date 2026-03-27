@@ -36,6 +36,10 @@ solver:
   outlier_rejection: 1
   outlier_percentile: 0.9
   outlier_threshold_floor_px: 2.5
+  # Set to 1 to emit intrinsicUncertainty in calibration_result.json (marginal std devs).
+  compute_intrinsic_covariance: 1
+  # Optional: drop entire bad views after BA, then re-solve (non-DoE). Defaults: off.
+  # See configs/calibration_run_config_reference.yaml and docs/frame_outlier_rejection.md
 
 pipeline:
   log_level: info

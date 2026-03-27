@@ -14,10 +14,10 @@ Two profiles are exported:
 
 from __future__ import annotations
 
-from typing import Any, Dict
+from typing import Any
 
 # Trust-region bundle-adjustment friendly: no LINE_SEARCH minimizer, no dumps, no grad checks.
-CERES_OPTUNA_SEARCH_SPACE_SAFE: Dict[str, Dict[str, Any]] = {
+CERES_OPTUNA_SEARCH_SPACE_SAFE: dict[str, dict[str, Any]] = {
     # Omit ``SPARSE_NORMAL_CHOLESKY`` here: it requires a working SuiteSparse + compatible
     # ``ceres_sparse_linear_algebra_library_type`` pairing; without that Ceres often returns
     # FAILURE immediately (still available under ``--ceres-search exhaustive``).
@@ -148,7 +148,7 @@ CERES_OPTUNA_SEARCH_SPACE_SAFE: Dict[str, Dict[str, Any]] = {
     "ceres_logging_type": {"type": "categorical", "choices": ["SILENT"]},
 }
 
-CERES_OPTUNA_SEARCH_SPACE_EXHAUSTIVE: Dict[str, Dict[str, Any]] = {
+CERES_OPTUNA_SEARCH_SPACE_EXHAUSTIVE: dict[str, dict[str, Any]] = {
     "ceres_linear_solver_type": {
         "type": "categorical",
         "choices": [

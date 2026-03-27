@@ -94,18 +94,15 @@ import shlex
 import shutil
 import subprocess
 import sys
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any
 
 try:
     import yaml
 except ImportError as exc:  # pragma: no cover
-    raise SystemExit(
-        "PyYAML is required. Install with:\n"
-        "  pip install pyyaml\n"
-        "  uv pip install pyyaml"
-    ) from exc
+    raise SystemExit("PyYAML is required. Install with:\n  pip install pyyaml\n  uv pip install pyyaml") from exc
 
 _SCRIPT_DIR = Path(__file__).resolve().parent
 _REPO_ROOT = _SCRIPT_DIR.parent
@@ -119,12 +116,10 @@ _CERES_EXHAUSTIVE = _CERES_OPTUNA_MOD.get("CERES_OPTUNA_SEARCH_SPACE_EXHAUSTIVE"
 if not isinstance(_CERES_SAFE, dict) or not _CERES_SAFE:
     raise SystemExit(f"Invalid CERES_OPTUNA_SEARCH_SPACE_SAFE in {_CERES_OPTUNA_PATH}")
 if not isinstance(_CERES_EXHAUSTIVE, dict) or not _CERES_EXHAUSTIVE:
-    raise SystemExit(
-        f"Invalid CERES_OPTUNA_SEARCH_SPACE_EXHAUSTIVE in {_CERES_OPTUNA_PATH}"
-    )
+    raise SystemExit(f"Invalid CERES_OPTUNA_SEARCH_SPACE_EXHAUSTIVE in {_CERES_OPTUNA_PATH}")
 
 # Non-Ceres solver knobs; combined with a Ceres profile in ``build_default_search_space``.
-_DEFAULT_NON_CERES_SOLVER_SPACE: Dict[str, Dict[str, Any]] = {
+_DEFAULT_NON_CERES_SOLVER_SPACE: dict[str, dict[str, Any]] = {
     "max_iterations": {"type": "int", "low": 50, "high": 2500},
     "robust_loss": {"type": "categorical", "choices": [True, False]},
     "robust_loss_scale": {"type": "float", "low": 0.01, "high": 30.0, "log": True},
@@ -136,7 +131,7 @@ _DEFAULT_NON_CERES_SOLVER_SPACE: Dict[str, Dict[str, Any]] = {
 }
 
 # Matches application frame-quality + checkerboard gates (see ``--help`` / ``CalibrationRunConfig``).
-_DEFAULT_PIPELINE_TUNABLE_SPACE: Dict[str, Dict[str, Any]] = {
+_DEFAULT_PIPELINE_TUNABLE_SPACE: dict[str, dict[str, Any]] = {
     "min_laplacian_variance": {"type": "float", "low": 0.0, "high": 400.0},
     "frame_min_mean_luma": {
         "type": "categorical",
@@ -159,7 +154,7 @@ _DEFAULT_PIPELINE_TUNABLE_SPACE: Dict[str, Dict[str, Any]] = {
 }
 
 
-def build_default_search_space(ceres_search: str) -> Dict[str, Dict[str, Any]]:
+def build_default_search_space(ceres_search: str) -> dict[str, dict[str, Any]]:
     """Merge solver, pipeline tunables, and the chosen Ceres profile (``safe`` or ``exhaustive``)."""
     if ceres_search == "exhaustive":
         ceres = _CERES_EXHAUSTIVE
@@ -167,7 +162,7 @@ def build_default_search_space(ceres_search: str) -> Dict[str, Dict[str, Any]]:
         ceres = _CERES_SAFE
     else:
         raise ValueError(f"unknown ceres_search profile: {ceres_search!r}")
-    out: Dict[str, Dict[str, Any]] = {
+    out: dict[str, dict[str, Any]] = {
         **_DEFAULT_NON_CERES_SOLVER_SPACE,
         **_DEFAULT_PIPELINE_TUNABLE_SPACE,
         **ceres,
@@ -177,7 +172,7 @@ def build_default_search_space(ceres_search: str) -> Dict[str, Dict[str, Any]]:
 
 # Matches CalibrationRunConfig pipeline defaults; merged before each trial, then
 # Optuna samples, then frozen_hyperparams (so frozen can override pipeline fields).
-PIPELINE_FIXED_DEFAULTS: Dict[str, Any] = {
+PIPELINE_FIXED_DEFAULTS: dict[str, Any] = {
     "detection_timeout_ms": 5000,
     "parallel_detections": True,
     "detect_workers": 8,
@@ -185,7 +180,7 @@ PIPELINE_FIXED_DEFAULTS: Dict[str, Any] = {
 
 
 def all_app_hyperparam_keys_for_space(
-    base_default: Mapping[str, Dict[str, Any]],
+    base_default: Mapping[str, dict[str, Any]],
 ) -> frozenset:
     return frozenset(base_default.keys()) | frozenset(PIPELINE_FIXED_DEFAULTS.keys())
 
@@ -195,7 +190,7 @@ def write_optuna_run_config_yaml(
     exp: ExperimentConfig,
     hyperparams: Mapping[str, Any],
     *,
-    target_config_path: Optional[str] = None,
+    target_config_path: str | None = None,
 ) -> None:
     """
     Emit a ``CalibrationRunConfig``-compatible YAML for ``CalibCore --config``.
@@ -207,7 +202,7 @@ def write_optuna_run_config_yaml(
     fx = exp.fixed_app_args
     mode = str(fx.get("mode", "single"))
 
-    solver: Dict[str, Any] = {
+    solver: dict[str, Any] = {
         "max_iterations": int(hyperparams["max_iterations"]),
         "robust_loss": 1 if hyperparams["robust_loss"] else 0,
         "robust_loss_scale": float(hyperparams["robust_loss_scale"]),
@@ -232,7 +227,7 @@ def write_optuna_run_config_yaml(
         else:
             solver[k] = v
 
-    pipeline: Dict[str, Any] = {
+    pipeline: dict[str, Any] = {
         "log_level": "error",
         "debug": 0,
         "detection_timeout_ms": int(hyperparams["detection_timeout_ms"]),
@@ -248,15 +243,9 @@ def write_optuna_run_config_yaml(
             "clahe_tile_size": int(hyperparams["detection_clahe_tile_size"]),
         },
         "checkerboard": {
-            "max_quad_angle_deviation_deg": float(
-                hyperparams["checkerboard_max_quad_angle_deviation_deg"]
-            ),
-            "max_side_length_ratio": float(
-                hyperparams["checkerboard_max_side_length_ratio"]
-            ),
-            "max_homography_rms_px": float(
-                hyperparams["checkerboard_max_homography_rms_px"]
-            ),
+            "max_quad_angle_deviation_deg": float(hyperparams["checkerboard_max_quad_angle_deviation_deg"]),
+            "max_side_length_ratio": float(hyperparams["checkerboard_max_side_length_ratio"]),
+            "max_homography_rms_px": float(hyperparams["checkerboard_max_homography_rms_px"]),
         },
     }
     if fx.get("decoded_frame_cache_dir"):
@@ -296,7 +285,7 @@ def write_optuna_run_config_yaml(
 class CameraEntry:
     name: str
     images_dir: Path
-    target_config: Optional[Path] = None
+    target_config: Path | None = None
 
 
 @dataclass
@@ -308,12 +297,12 @@ class ExperimentConfig:
     rows: int
     cols: int
     square_size: float
-    target_config: Optional[Path]
-    cameras: List[CameraEntry]
-    search_space: Dict[str, Dict[str, Any]] = field(default_factory=dict)
-    fixed_app_args: Dict[str, Any] = field(default_factory=dict)
+    target_config: Path | None
+    cameras: list[CameraEntry]
+    search_space: dict[str, dict[str, Any]] = field(default_factory=dict)
+    fixed_app_args: dict[str, Any] = field(default_factory=dict)
     # Hyperparameters not tuned (constant across trials); removed from search space.
-    frozen_hyperparams: Dict[str, Any] = field(default_factory=dict)
+    frozen_hyperparams: dict[str, Any] = field(default_factory=dict)
 
 
 def _load_experiment(path: Path) -> ExperimentConfig:
@@ -326,13 +315,11 @@ def _load_experiment(path: Path) -> ExperimentConfig:
         raise ValueError(f"Experiment file must be a mapping: {path}")
 
     cams_raw = data.get("cameras")
-    cameras: List[CameraEntry] = []
+    cameras: list[CameraEntry] = []
     if cams_raw is None:
         cams_raw = []
     if not isinstance(cams_raw, list):
-        raise ValueError(
-            "'cameras' must be a list (may be empty if using --camera-images-dir)"
-        )
+        raise ValueError("'cameras' must be a list (may be empty if using --camera-images-dir)")
     for i, c in enumerate(cams_raw):
         if not isinstance(c, dict):
             raise ValueError(f"cameras[{i}] must be an object")
@@ -345,9 +332,7 @@ def _load_experiment(path: Path) -> ExperimentConfig:
         tc_path = Path(tc).expanduser().resolve() if tc else None
         if tc_path is not None and not tc_path.is_file():
             raise FileNotFoundError(f"target_config not found: {tc_path}")
-        cameras.append(
-            CameraEntry(name=name, images_dir=images_dir, target_config=tc_path)
-        )
+        cameras.append(CameraEntry(name=name, images_dir=images_dir, target_config=tc_path))
 
     global_tc = data.get("target_config")
     g_path = Path(global_tc).expanduser().resolve() if global_tc else None
@@ -355,21 +340,19 @@ def _load_experiment(path: Path) -> ExperimentConfig:
         raise FileNotFoundError(f"target_config not found: {g_path}")
 
     ss = data.get("search_space")
-    search_space: Dict[str, Dict[str, Any]] = {}
+    search_space: dict[str, dict[str, Any]] = {}
     if isinstance(ss, dict):
-        search_space = {
-            str(k): dict(v) if isinstance(v, dict) else {} for k, v in ss.items()
-        }
+        search_space = {str(k): dict(v) if isinstance(v, dict) else {} for k, v in ss.items()}
 
     fixed = data.get("fixed_app_args")
     if fixed is None:
         fixed = data.get("fixed_cli")  # legacy alias
-    fixed_app_args: Dict[str, Any] = {}
+    fixed_app_args: dict[str, Any] = {}
     if isinstance(fixed, dict):
         fixed_app_args = dict(fixed)
 
     fh = data.get("frozen_hyperparams")
-    frozen_hyperparams: Dict[str, Any] = {}
+    frozen_hyperparams: dict[str, Any] = {}
     if isinstance(fh, dict):
         frozen_hyperparams = dict(fh)
 
@@ -404,8 +387,8 @@ def default_experiment_config() -> ExperimentConfig:
     )
 
 
-def cameras_from_image_dirs(paths: Sequence[str]) -> List[CameraEntry]:
-    out: List[CameraEntry] = []
+def cameras_from_image_dirs(paths: Sequence[str]) -> list[CameraEntry]:
+    out: list[CameraEntry] = []
     for i, raw in enumerate(paths):
         p = Path(raw).expanduser().resolve()
         if not p.is_dir():
@@ -414,20 +397,18 @@ def cameras_from_image_dirs(paths: Sequence[str]) -> List[CameraEntry]:
     return out
 
 
-def _image_files_in_dir(images_dir: Path) -> List[Path]:
+def _image_files_in_dir(images_dir: Path) -> list[Path]:
     exts = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".webp"}
-    files: List[Path] = []
+    files: list[Path] = []
     for p in sorted(images_dir.iterdir()):
         if p.is_file() and p.suffix.lower() in exts:
             files.append(p)
     return files
 
 
-def expand_doe_cameras_per_image(
-    cameras: Sequence[CameraEntry], split_root: Path
-) -> List[CameraEntry]:
+def expand_doe_cameras_per_image(cameras: Sequence[CameraEntry], split_root: Path) -> list[CameraEntry]:
     """Expand each camera folder into one camera entry per image (DoE translation-invariant flow)."""
-    out: List[CameraEntry] = []
+    out: list[CameraEntry] = []
     split_root.mkdir(parents=True, exist_ok=True)
     for cam in cameras:
         image_files = _image_files_in_dir(cam.images_dir)
@@ -458,7 +439,7 @@ def expand_doe_cameras_per_image(
 
 def _merged_search_space(
     exp: ExperimentConfig, base_default_space: Mapping[str, Mapping[str, Any]]
-) -> Dict[str, Dict[str, Any]]:
+) -> dict[str, dict[str, Any]]:
     merged = {k: dict(v) for k, v in base_default_space.items()}
     for k, spec in exp.search_space.items():
         if spec:
@@ -470,11 +451,9 @@ def _merged_search_space(
     return merged
 
 
-def suggest_hyperparams(
-    trial: Any, space: Mapping[str, Mapping[str, Any]]
-) -> Dict[str, Any]:
+def suggest_hyperparams(trial: Any, space: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
     """Sample hyperparameters from merged search_space definitions."""
-    h: Dict[str, Any] = {}
+    h: dict[str, Any] = {}
     for name, spec in space.items():
         t = spec.get("type", "float")
         if t == "float":
@@ -497,10 +476,7 @@ def suggest_hyperparams(
         if lo >= hi:
             h["min_focal"], h["max_focal"] = min(lo, hi * 0.5), max(hi, lo * 2.0)
 
-    if (
-        "ceres_min_linear_solver_iterations" in h
-        and "ceres_max_linear_solver_iterations" in h
-    ):
+    if "ceres_min_linear_solver_iterations" in h and "ceres_max_linear_solver_iterations" in h:
         lo_i = int(h["ceres_min_linear_solver_iterations"])
         hi_i = int(h["ceres_max_linear_solver_iterations"])
         if lo_i > hi_i:
@@ -520,7 +496,7 @@ def build_argv(
     calib_app: Path,
     images_dir: Path,
     run_config_yaml: Path,
-) -> List[str]:
+) -> list[str]:
     """Minimal argv: merged hyperparameters live in ``run_config_yaml`` (see ``write_optuna_run_config_yaml``)."""
     return [
         str(calib_app),
@@ -545,7 +521,7 @@ def run_calibration_app(
     )
 
 
-def parse_result_json(json_path: Path) -> Tuple[bool, float, float]:
+def parse_result_json(json_path: Path) -> tuple[bool, float, float]:
     if not json_path.is_file():
         return False, float("nan"), float("nan")
     try:
@@ -570,16 +546,16 @@ def parse_result_json(json_path: Path) -> Tuple[bool, float, float]:
 
 
 def objective_value(
-    rms_list: List[float],
-    converged_list: List[bool],
+    rms_list: list[float],
+    converged_list: list[bool],
     *,
     mode: str,
     not_converged_penalty: float,
     nan_penalty: float,
 ) -> float:
     """Scalar loss for Optuna (lower is better)."""
-    losses: List[float] = []
-    for conv, rms in zip(converged_list, rms_list):
+    losses: list[float] = []
+    for conv, rms in zip(converged_list, rms_list, strict=False):
         if math.isnan(rms):
             losses.append(nan_penalty)
         elif not conv:
@@ -617,17 +593,15 @@ def make_objective(
         trial_dir = work_root / f"trial_{trial.number:05d}"
         trial_dir.mkdir(parents=True, exist_ok=True)
 
-        rms_vals: List[float] = []
-        conv_vals: List[bool] = []
-        cam_names: List[str] = []
-        stderr_parts: List[str] = []
-        return_codes: List[int] = []
+        rms_vals: list[float] = []
+        conv_vals: list[bool] = []
+        cam_names: list[str] = []
+        stderr_parts: list[str] = []
+        return_codes: list[int] = []
 
         for step, cam in enumerate(exp.cameras):
             if not cam.images_dir.is_dir():
-                raise FileNotFoundError(
-                    f"images_dir is not a directory: {cam.images_dir}"
-                )
+                raise FileNotFoundError(f"images_dir is not a directory: {cam.images_dir}")
 
             cam_work = trial_dir / cam.name
             cam_work.mkdir(parents=True, exist_ok=True)
@@ -649,9 +623,7 @@ def make_objective(
             proc = run_calibration_app(argv, cwd=cam_work)
             return_codes.append(proc.returncode)
             if proc.stderr:
-                stderr_parts.append(
-                    f"=== {cam.name} (exit {proc.returncode}) ===\n{proc.stderr}"
-                )
+                stderr_parts.append(f"=== {cam.name} (exit {proc.returncode}) ===\n{proc.stderr}")
             json_path = cam_work / "outputs" / "calibration_result.json"
             conv, rms, _ = parse_result_json(json_path)
             if proc.returncode != 0 and math.isnan(rms):
@@ -871,7 +843,7 @@ def main() -> int:
         print(f"CalibCore not found: {calib_app}", file=sys.stderr)
         return 1
 
-    exp_path: Optional[Path] = None
+    exp_path: Path | None = None
     if args.experiment is not None:
         exp_path = args.experiment.resolve()
         exp = _load_experiment(exp_path)
@@ -930,9 +902,7 @@ def main() -> int:
         )
         return 1
     covered_by_pipeline = set(PIPELINE_FIXED_DEFAULTS.keys())
-    missing = (
-        all_app_keys - set(space) - set(exp.frozen_hyperparams) - covered_by_pipeline
-    )
+    missing = all_app_keys - set(space) - set(exp.frozen_hyperparams) - covered_by_pipeline
     if missing:
         print(
             "Every tunable hyperparameter must be tuned, frozen, or covered by pipeline defaults.\n"
@@ -961,9 +931,7 @@ def main() -> int:
         import optuna
     except ImportError as exc:  # pragma: no cover
         raise SystemExit(
-            "Optuna is required for tuning. Install with:\n"
-            "  pip install optuna pyyaml\n"
-            '  uv pip install -e ".[tune]"'
+            'Optuna is required for tuning. Install with:\n  pip install optuna pyyaml\n  uv pip install -e ".[tune]"'
         ) from exc
 
     study_name = args.study_name
@@ -974,7 +942,7 @@ def main() -> int:
     work_root.mkdir(parents=True, exist_ok=True)
 
     sampler = optuna.samplers.TPESampler(seed=args.seed)
-    pruner: Optional[optuna.pruners.BasePruner] = None
+    pruner: optuna.pruners.BasePruner | None = None
     if not args.no_prune and len(exp.cameras) > 1:
         pruner = optuna.pruners.MedianPruner(n_startup_trials=5, n_warmup_steps=0)
 
@@ -1033,29 +1001,25 @@ def main() -> int:
     if best.user_attrs.get("per_camera_rms") is not None:
         names = best.user_attrs.get("per_camera_names") or []
         rms_list = best.user_attrs.get("per_camera_rms") or []
-        pairs = list(zip(names, rms_list)) if names else list(enumerate(rms_list))
+        pairs = list(zip(names, rms_list, strict=False)) if names else list(enumerate(rms_list))
         print(f"  per_camera: {pairs}")
-        print(
-            f"  aggregate ({args.objective}): {best.user_attrs.get('aggregate_objective')}"
-        )
+        print(f"  aggregate ({args.objective}): {best.user_attrs.get('aggregate_objective')}")
 
     if args.export_best:
-        hp: Dict[str, Any] = dict(PIPELINE_FIXED_DEFAULTS)
+        hp: dict[str, Any] = dict(PIPELINE_FIXED_DEFAULTS)
         hp.update(dict(best.params))
         hp.update(exp.frozen_hyperparams)
         missing_export = all_app_keys - set(hp)
         if missing_export:
             raise RuntimeError(f"best trial missing params {sorted(missing_export)}")
 
-        export: Dict[str, Any] = {
+        export: dict[str, Any] = {
             "study_name": study_name,
             "ceres_search_profile": args.ceres_search,
             "best_trial": best.number,
             "best_value": best.value,
             "experiment_file": str(exp_path) if exp_path else None,
-            "cameras": [
-                {"name": c.name, "images_dir": str(c.images_dir)} for c in exp.cameras
-            ],
+            "cameras": [{"name": c.name, "images_dir": str(c.images_dir)} for c in exp.cameras],
             "tuned_params": dict(best.params),
             "pipeline_fixed_defaults": dict(PIPELINE_FIXED_DEFAULTS),
             "frozen_hyperparams": dict(exp.frozen_hyperparams),

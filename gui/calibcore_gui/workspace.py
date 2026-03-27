@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import re
 import shutil
-from pathlib import Path
 from collections.abc import Sequence
+from pathlib import Path
 from tempfile import mkdtemp
 from typing import Any
 
@@ -86,9 +86,7 @@ def _patch_pipeline_debug_line(text: str, debug: bool) -> str:
             return "".join(lines)
 
         # No `debug:` key inside the pipeline block yet; insert one.
-        insert_indent = (
-            inner_indent if inner_indent is not None else (" " * (pipe_indent + 2))
-        )
+        insert_indent = inner_indent if inner_indent is not None else (" " * (pipe_indent + 2))
         lines.insert(i + 1, f"{insert_indent}debug: {v}\n")
         return "".join(lines)
 
@@ -219,9 +217,7 @@ def prepare_run_workspace(
                 try:
                     sp.relative_to(root)
                 except ValueError as e:
-                    raise ValueError(
-                        f"Image must be under the input folder {root}: {sp}"
-                    ) from e
+                    raise ValueError(f"Image must be under the input folder {root}: {sp}") from e
                 shutil.copy2(sp, dest_dir / sp.name)
         else:
             shutil.copytree(image_path, dest_dir, dirs_exist_ok=False)

@@ -145,6 +145,30 @@ struct FrameDiagnostics {
     Vec3 translation{};
 };
 
+/**
+ * Approximate standard errors of intrinsic parameters from the Ceres covariance of the
+ * Gauss–Newton / LM solution (marginal covariance of the intrinsic / distortion blocks).
+ * Interpretation caveats: bundle adjustment has gauge freedom; bounds and parameterization affect
+ * the reported matrix. See README (intrinsic uncertainty).
+ */
+struct IntrinsicUncertaintyDiagnostics {
+    bool valid{false};
+    /** Set when @a valid is false or when computation was attempted but failed. */
+    std::string failureReason{};
+    double fxStdDev{0.0};
+    double fyStdDev{0.0};
+    double cxStdDev{0.0};
+    double cyStdDev{0.0};
+    double skewStdDev{0.0};
+    /** Parallel to @c ParameterBlock::forwardDistortion.coefficients. */
+    std::vector<double> forwardDistortionStdDev{};
+    /**
+     * max(std dev) / min(std dev) over the five intrinsics; rough scale for how uneven
+     * observability is (not a formal Hessian condition number).
+     */
+    double intrinsicsStdDevSpreadRatio{0.0};
+};
+
 /** Output of a calibration solve (single model or best-of-compare-all). */
 struct CalibrationResult {
     ParameterBlock parameters{};
@@ -152,6 +176,8 @@ struct CalibrationResult {
     std::vector<FrameDiagnostics> frameDiagnostics{};
     bool converged{false};
     std::string solverSummary{};
+    /** Filled when @c SolverOptions::computeIntrinsicCovariance is true (Ceres solver only). */
+    IntrinsicUncertaintyDiagnostics intrinsicUncertainty{};
 };
 
 /**
@@ -240,6 +266,36 @@ struct SolverOptions {
     bool enableOutlierRejection{true};
     double outlierPercentile{0.90};
     double outlierThresholdFloorPx{2.5};
+    /**
+     * When true, Ceres keeps intrinsics and forward distortion fixed and only optimizes per-frame
+     * poses. Used with @c mode validate-intrinsics and a loaded reference @c
+     * calibration_result.json.
+     */
+    bool fixIntrinsicsAndDistortion{false};
+
+    /**
+     * After a full BA solve (+ optional per-point outlier pass), drop whole frames whose RMS
+     * reprojection is far above the median (robust to a few bad captures), then re-solve with
+     * warm-started intrinsics. Disabled for DoE single-frame targets. Set @ref
+     * frameOutlierRmsMedianMultiplier to 0 to disable the median rule only.
+     */
+    bool enableFrameOutlierRejection{false};
+    /** Outer BA rounds (initial solve + at most @c frameOutlierMaxPasses - 1 redos after drops). */
+    int frameOutlierMaxPasses{2};
+    /** Drop frame if its RMS exceeds @a median(frame RMS) * this factor (typ. 4–8). 0 = disabled.
+     */
+    double frameOutlierRmsMedianMultiplier{5.0};
+    /** Also require frame RMS above this (px) to drop, so good frames are not culled when spread is
+     * tight. 0 = use median rule only. */
+    double frameOutlierMinAbsoluteRmsPx{2.5};
+    /** Do not drop if fewer than this many frames would remain (planar multi-frame). */
+    std::size_t frameOutlierMinRemainingFrames{6};
+    /**
+     * If true, after the final Ceres solve the solver requests marginal covariance for intrinsics
+     * (and forward distortion if present) and fills @c CalibrationResult::intrinsicUncertainty.
+     * Adds cost; may fail for singular gauge (see README).
+     */
+    bool computeIntrinsicCovariance{false};
 
     CeresOptimizerSettings ceres{};
 };

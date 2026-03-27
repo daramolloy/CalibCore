@@ -78,6 +78,19 @@ calib::core::ParameterBlock
 makeInitialParameters(const calib::core::ICameraModel &model, int initialWidth, int initialHeight,
                       std::optional<std::size_t> forwardDistortionTermCount);
 
+/**
+ * Loads @c intrinsicModelId, @c intrinsics, @c forwardDistortion, @c backwardUndistortion from a
+ * CalibCore @c calibration_result.json (OpenCV JSON).
+ */
+bool loadParameterBlockFromCalibrationResultJson(const std::string &path,
+                                                 calib::core::ParameterBlock &out,
+                                                 std::string *errorMessage = nullptr);
+
+/** True if @p pb coefficient counts match @p model schema (same ids). */
+bool parameterBlockMatchesCameraModel(const calib::core::ParameterBlock &pb,
+                                      const calib::core::ICameraModel &model,
+                                      std::string *errorMessage = nullptr);
+
 void remapAprilTagGeometry(std::vector<calib::core::FrameObservations> &frames, float tagSizeMeters,
                            float tagSpacingMeters, int layoutColumns);
 

@@ -21,8 +21,8 @@ import argparse
 import csv
 import math
 import sys
+from collections.abc import Sequence
 from pathlib import Path
-from typing import List, Sequence, Tuple
 
 import numpy as np
 
@@ -78,7 +78,7 @@ def pinhole_hfov_deg(width: int, fx: float) -> float:
     return 2.0 * math.degrees(math.atan(0.5 * float(width) / max(fx, 1e-9)))
 
 
-def sample_coeffs(style: int, rng: np.random.Generator, fov_band: int) -> List[float]:
+def sample_coeffs(style: int, rng: np.random.Generator, fov_band: int) -> list[float]:
     """Five coefficients a1..a5; style selects a distortion family."""
     # Base scales: stronger high-order terms when wider FOV (band up) — more lens correction
     wscale = 0.35 + 0.07 * float(fov_band)
@@ -223,8 +223,8 @@ def build_camera_row(
     skew = float(np.clip(skew, -0.06 * fx, 0.06 * fx))
 
     # coeffs with retries
-    a: List[float] = [1, 0, 0, 0, 0]
-    for attempt in range(80):
+    a: list[float] = [1, 0, 0, 0, 0]
+    for _attempt in range(80):
         a = sample_coeffs(style, rng, fov_band)
         if coeffs_valid_monotone(a) and try_calib_roundtrip(fx, fy, cx, cy, skew, a):
             break
@@ -265,14 +265,13 @@ def main() -> None:
     ap.add_argument(
         "--out",
         type=Path,
-        default=_REPO_ROOT
-        / "tests/test_images/synthetic/radial_poly_gt_intrinsics_100.csv",
+        default=_REPO_ROOT / "tests/test_images/synthetic/radial_poly_gt_intrinsics_100.csv",
         help="Output CSV path.",
     )
     ap.add_argument("--seed", type=int, default=42, help="RNG seed (reproducible).")
     args = ap.parse_args()
 
-    resolutions: List[Tuple[int, int]] = [
+    resolutions: list[tuple[int, int]] = [
         (3840, 2160),
         (1920, 1080),
         (2560, 1080),
@@ -310,7 +309,7 @@ def main() -> None:
         "profile_label",
     ]
 
-    rows: List[dict] = []
+    rows: list[dict] = []
     for i in range(100):
         fov_band = i % 10
         style = i // 10

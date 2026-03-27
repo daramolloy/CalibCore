@@ -51,8 +51,8 @@
 #include "calib/core/ReprojectionMetrics.hpp"
 #include "calib/eeprom/Crc32.hpp"
 
-#ifndef UCC_VERSION_STRING
-#define UCC_VERSION_STRING "0.1.0"
+#ifndef CALIBCORE_VERSION_STRING
+#define CALIBCORE_VERSION_STRING "0.1.0"
 #endif
 
 namespace {
@@ -147,7 +147,7 @@ void printUsage() {
         << "  CalibCore --config <path> --image <path>\n\n"
         << "  --config <path>   Run configuration (YAML/JSON): modules, solver, pipeline, "
            "geometry, "
-           "Ceres options, etc.\n"
+           "Ceres options, mode (single | compare-all | validate-intrinsics), etc.\n"
         << "  --image <path>    Input folder of images or a single image file. Set "
            "paths.image_input in "
            "the\n"
@@ -276,6 +276,9 @@ std::optional<ParsedRun> parseArgs(int argc, char **argv) {
     if (options.mode == "compare-all" && !options.cameraModelId.empty() &&
         options.cameraModelId != "pinhole_radtan_dual") {
         std::cerr << "Warning: modules.camera_model is ignored when mode is compare-all.\n";
+    }
+    if (options.mode == "validate-intrinsics") {
+        options.solver.fixIntrinsicsAndDistortion = true;
     }
     ParsedRun out{};
     out.config = std::move(options);
@@ -1211,6 +1214,27 @@ int main(int argc, char **argv) {
             totalCompareSolve += ms;
         stageMs["solve_compare_all"] = totalCompareSolve;
     } else {
+        core::ParameterBlock initialPb{};
+        if (run.mode == "validate-intrinsics") {
+            std::string refErr{};
+            if (!calib::app::loadParameterBlockFromCalibrationResultJson(
+                    run.referenceCalibrationJsonPath, initialPb, &refErr)) {
+                std::cerr << "Failed to load reference calibration JSON: " << refErr << "\n";
+                return 1;
+            }
+            if (!calib::app::parameterBlockMatchesCameraModel(initialPb, *model, &refErr)) {
+                std::cerr << "Reference calibration does not match configured camera model: "
+                          << refErr << "\n";
+                return 1;
+            }
+            std::cout << "validate-intrinsics: optimizing poses only; intrinsics loaded from "
+                      << run.referenceCalibrationJsonPath << "\n";
+            core::log(core::LogLevel::Info,
+                      "validate-intrinsics: using fixed intrinsics from reference JSON");
+        } else {
+            initialPb = calib::app::makeInitialParameters(*model, initialWidth, initialHeight);
+        }
+
         core::ProjectionModelAdapter projectionModel{};
         projectionModel.modelId = model->id();
         projectionModel.project = [cameraModel = model](const core::Vec3 &pointInCamera,
@@ -1246,8 +1270,7 @@ int main(int argc, char **argv) {
                 core::CalibrationProblem problem{};
                 problem.observations.targetType = detectionSet.targetType;
                 problem.observations.frames = std::move(candidateFrames);
-                problem.initialParameters =
-                    calib::app::makeInitialParameters(*model, initialWidth, initialHeight);
+                problem.initialParameters = initialPb;
                 auto candidate = solver->solve(problem, projectionModel, options);
                 core::log(core::LogLevel::Debug,
                           "apriltag.autolayout: cols=" + std::to_string(cols) +
@@ -1272,8 +1295,7 @@ int main(int argc, char **argv) {
         } else {
             core::CalibrationProblem problem{};
             problem.observations = detectionSet;
-            problem.initialParameters =
-                calib::app::makeInitialParameters(*model, initialWidth, initialHeight);
+            problem.initialParameters = initialPb;
             result = solver->solve(problem, projectionModel, options);
         }
         const auto tSolveMs = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -1355,11 +1377,11 @@ int main(int argc, char **argv) {
     if (run.targetId == "apriltag") {
         report.uniqueAprilTagCount = calib::app::countUniqueAprilTags(detectionSet.frames);
     }
-    report.applicationVersion = UCC_VERSION_STRING;
+    report.applicationVersion = CALIBCORE_VERSION_STRING;
 
     std::size_t eepromBytesWritten = 0;
     std::optional<std::uint32_t> eepromCrc32Out;
-    if (result.converged) {
+    if (result.converged && run.mode != "validate-intrinsics") {
         const std::vector<std::uint8_t> eepromData = eepromLayout->encode(result);
         eepromBytesWritten = eepromData.size();
         eepromCrc32Out = calib::eeprom::crc32(eepromData);
@@ -1369,7 +1391,12 @@ int main(int argc, char **argv) {
         core::log(core::LogLevel::Debug,
                   "Wrote eeprom to " + std::string(default_output_paths::kEeprom));
     } else {
-        std::cout << "Skipped EEPROM write (calibration did not converge)\n";
+        if (run.mode == "validate-intrinsics") {
+            std::cout
+                << "Skipped EEPROM write (validate-intrinsics uses reference intrinsics only)\n";
+        } else {
+            std::cout << "Skipped EEPROM write (calibration did not converge)\n";
+        }
     }
 
     const std::string json = calib::app::toJsonCalibrationReport(

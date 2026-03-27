@@ -25,9 +25,9 @@ import shutil
 import subprocess
 import sys
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Tuple
 
 import numpy as np
 
@@ -53,7 +53,7 @@ except Exception as _cr_err:
     ) from _cr_err
 
 
-CAMERA_MODELS: List[str] = [
+CAMERA_MODELS: list[str] = [
     "pinhole",
     "brown_conrady",
     "brown_conrady_thin_prism",
@@ -80,7 +80,7 @@ class GroundTruthIntrinsics:
     cx: float
     cy: float
     skew: float = 0.0
-    fwd_coeffs: List[float] = field(default_factory=list)
+    fwd_coeffs: list[float] = field(default_factory=list)
 
 
 @dataclass
@@ -88,18 +88,16 @@ class TargetSpec:
     """Planar targets: ``pitch_m``, ``rows``, ``cols``. DoE: ``lambda_um``, grating periods ``period_*_um``."""
 
     target_id: str
-    pitch_m: Optional[float] = None
-    rows: Optional[int] = None
-    cols: Optional[int] = None
-    lambda_um: Optional[float] = None
-    period_x_um: Optional[float] = None
-    period_y_um: Optional[float] = None
+    pitch_m: float | None = None
+    rows: int | None = None
+    cols: int | None = None
+    lambda_um: float | None = None
+    period_x_um: float | None = None
+    period_y_um: float | None = None
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(
-        description="Run synthetic calibration benchmarks."
-    )
+    parser = argparse.ArgumentParser(description="Run synthetic calibration benchmarks.")
     parser.add_argument(
         "--repo-root",
         type=Path,
@@ -156,15 +154,13 @@ def rvec_from_euler(rx: float, ry: float, rz: float) -> np.ndarray:
     return rvec
 
 
-def pts_to_camera_frame(
-    pts_world: np.ndarray, rvec: np.ndarray, tvec: np.ndarray
-) -> np.ndarray:
+def pts_to_camera_frame(pts_world: np.ndarray, rvec: np.ndarray, tvec: np.ndarray) -> np.ndarray:
     """Transform Nx3 world-frame points to camera frame using Rodrigues rvec + tvec."""
     R, _ = cv2.Rodrigues(rvec)
     return (R @ pts_world.T).T + tvec.flatten()
 
 
-def sample_pose(rng: random.Random) -> Tuple[np.ndarray, np.ndarray]:
+def sample_pose(rng: random.Random) -> tuple[np.ndarray, np.ndarray]:
     rx = math.radians(rng.uniform(-25.0, 25.0))
     ry = math.radians(rng.uniform(-25.0, 25.0))
     rz = math.radians(rng.uniform(-25.0, 25.0))
@@ -174,22 +170,17 @@ def sample_pose(rng: random.Random) -> Tuple[np.ndarray, np.ndarray]:
     return rvec_from_euler(rx, ry, rz), np.array([[tx], [ty], [tz]], dtype=np.float64)
 
 
-def points_visible(
-    points_2d: np.ndarray, width: int, height: int, margin: float = 8.0
-) -> bool:
+def points_visible(points_2d: np.ndarray, width: int, height: int, margin: float = 8.0) -> bool:
     xs = points_2d[:, 0]
     ys = points_2d[:, 1]
     return bool(
-        np.all(xs >= margin)
-        and np.all(xs < width - margin)
-        and np.all(ys >= margin)
-        and np.all(ys < height - margin)
+        np.all(xs >= margin) and np.all(xs < width - margin) and np.all(ys >= margin) and np.all(ys < height - margin)
     )
 
 
-def metric_value(row: Dict[str, object], key: str) -> float:
+def metric_value(row: dict[str, object], key: str) -> float:
     value = row.get(key)
-    if isinstance(value, (int, float)):
+    if isinstance(value, int | float):
         return float(value)
     return float("nan")
 
@@ -266,9 +257,7 @@ def render_checkerboard(
         hmat = cv2.getPerspectiveTransform(src, outer_pin.astype(np.float32))
         ideal = np.full((height, width, 3), 245, dtype=np.uint8)
         warped = cv2.warpPerspective(board, hmat, (width, height))
-        mask = cv2.warpPerspective(
-            np.full((board_h, board_w), 255, dtype=np.uint8), hmat, (width, height)
-        )
+        mask = cv2.warpPerspective(np.full((board_h, board_w), 255, dtype=np.uint8), hmat, (width, height))
         ideal[mask > 0] = warped[mask > 0]
 
         # Apply lens distortion via backward remap (cached per resolution).
@@ -299,15 +288,9 @@ def render_dot_grid(
 ) -> bool:
     """Render a circular dot grid projected through the full camera model."""
     if spec.rows is None or spec.cols is None or spec.pitch_m is None:
-        raise ValueError(
-            "circular dot grid TargetSpec requires rows, cols, and pitch_m"
-        )
+        raise ValueError("circular dot grid TargetSpec requires rows, cols, and pitch_m")
     pts_world = np.array(
-        [
-            [c * spec.pitch_m, r * spec.pitch_m, 0.0]
-            for r in range(spec.rows)
-            for c in range(spec.cols)
-        ],
+        [[c * spec.pitch_m, r * spec.pitch_m, 0.0] for r in range(spec.rows) for c in range(spec.cols)],
         dtype=np.float64,
     )
 
@@ -342,8 +325,8 @@ def _enumerate_doe_orders_all_physical(
     period_x_um: float,
     period_y_um: float,
     max_polar_angle_deg: float,
-    max_abs_order: Optional[int],
-) -> List[Tuple[int, int, float, float, float]]:
+    max_abs_order: int | None,
+) -> list[tuple[int, int, float, float, float]]:
     """All integer orders (m,n) allowed by the **2D grating equation** (propagating beam).
 
     Normal incidence on a rectangular grating: u_x = mλ/d_x, u_y = nλ/d_y (direction sines in
@@ -358,7 +341,7 @@ def _enumerate_doe_orders_all_physical(
     lam = max(lambda_um, 1e-12)
     m_max = int(math.floor((1.0 - 1e-9) * period_x_um / lam))
     sigma = max(m_max, 1) / 2.45
-    orders: List[Tuple[int, int, float, float, float]] = []
+    orders: list[tuple[int, int, float, float, float]] = []
     for m in range(-m_max, m_max + 1):
         if max_abs_order is not None and abs(m) > max_abs_order:
             continue
@@ -395,10 +378,10 @@ def render_doe_diffraction(
     lambda_um: float = 0.6328,
     period_x_um: float = 43.9,
     period_y_um: float = 43.9,
-    euler_max_deg: Tuple[float, float, float] = (0.5, 0.5, 0.5),
+    euler_max_deg: tuple[float, float, float] = (0.5, 0.5, 0.5),
     image_margin_px: float = 6.0,
     max_polar_angle_deg: float = 90.0,
-    max_abs_order: Optional[int] = None,
+    max_abs_order: int | None = None,
     min_spots_drawn: int = 4,
 ) -> bool:
     """Render a DoE diffraction pattern projected through the full camera model.
@@ -413,15 +396,11 @@ def render_doe_diffraction(
     Tighter ``period_*_um`` increases angular spread; keep in sync with
     ``DoETargetDetector`` / ``--target-config``.
     """
-    orders = _enumerate_doe_orders_all_physical(
-        lambda_um, period_x_um, period_y_um, max_polar_angle_deg, max_abs_order
-    )
+    orders = _enumerate_doe_orders_all_physical(lambda_um, period_x_um, period_y_um, max_polar_angle_deg, max_abs_order)
     if len(orders) < 1:
         return False
 
-    rays_doe = np.array(
-        [[tx, ty, 1.0] for (_, _, tx, ty, _) in orders], dtype=np.float64
-    )
+    rays_doe = np.array([[tx, ty, 1.0] for (_, _, tx, ty, _) in orders], dtype=np.float64)
     intensities = np.array([iv for (_, _, _, _, iv) in orders])
 
     emx, emy, emz = euler_max_deg
@@ -498,18 +477,10 @@ def generate_dataset(
         if spec.target_id == "checkerboard":
             ok = render_checkerboard(out_path, width, height, spec, camera, rng)
         elif spec.target_id == "circular":
-            ok = render_dot_grid(
-                out_path, width, height, spec, camera, rng, radius_px=11, invert=False
-            )
+            ok = render_dot_grid(out_path, width, height, spec, camera, rng, radius_px=11, invert=False)
         elif spec.target_id == "doe":
-            if (
-                spec.lambda_um is None
-                or spec.period_x_um is None
-                or spec.period_y_um is None
-            ):
-                raise ValueError(
-                    "DoE TargetSpec requires lambda_um, period_x_um, period_y_um"
-                )
+            if spec.lambda_um is None or spec.period_x_um is None or spec.period_y_um is None:
+                raise ValueError("DoE TargetSpec requires lambda_um, period_x_um, period_y_um")
             # Wider tilts for multi-model benchmark variety (not single-shot DoE realism).
             ok = render_doe_diffraction(
                 out_path,
@@ -537,15 +508,13 @@ def run_calibration_app(
     target: TargetSpec,
     camera_model: str,
     max_iterations: int,
-) -> Tuple[int, float, str, str]:
+) -> tuple[int, float, str, str]:
     """Run CalibCore with cwd=work_dir so fixed outputs/ paths stay isolated; copy JSON/EEPROM to out_*."""
     work_dir.mkdir(parents=True, exist_ok=True)
     run_yaml = work_dir / "_benchmark_run.yaml"
     if target.target_id != "doe":
         if target.rows is None or target.cols is None or target.pitch_m is None:
-            raise ValueError(
-                f"{target.target_id} calibration requires rows, cols, and pitch_m on TargetSpec"
-            )
+            raise ValueError(f"{target.target_id} calibration requires rows, cols, and pitch_m on TargetSpec")
         body = (
             f"%YAML:1.0\n---\n"
             f"mode: single\n"
@@ -565,14 +534,8 @@ def run_calibration_app(
             f"  max_iterations: {max_iterations}\n"
         )
     else:
-        if (
-            target.lambda_um is None
-            or target.period_x_um is None
-            or target.period_y_um is None
-        ):
-            raise ValueError(
-                "DoE calibration requires lambda_um, period_x_um, period_y_um on TargetSpec"
-            )
+        if target.lambda_um is None or target.period_x_um is None or target.period_y_um is None:
+            raise ValueError("DoE calibration requires lambda_um, period_x_um, period_y_um on TargetSpec")
         doe_cfg = work_dir / "_benchmark_doe_target.yaml"
         doe_cfg.write_text(
             "%YAML:1.0\n---\ndoe:\n"
@@ -616,15 +579,13 @@ def run_calibration_app(
     return proc.returncode, elapsed, proc.stdout, proc.stderr
 
 
-def intrinsics_errors(
-    estimated: Dict[str, float], gt: GroundTruthIntrinsics
-) -> Dict[str, float]:
+def intrinsics_errors(estimated: dict[str, float], gt: GroundTruthIntrinsics) -> dict[str, float]:
     fx_e = float(estimated.get("fx", 0.0))
     fy_e = float(estimated.get("fy", 0.0))
     cx_e = float(estimated.get("cx", 0.0))
     cy_e = float(estimated.get("cy", 0.0))
     skew_e = float(estimated.get("skew", 0.0))
-    errors: Dict[str, float] = {
+    errors: dict[str, float] = {
         "fx_abs_err": abs(fx_e - gt.fx),
         "fy_abs_err": abs(fy_e - gt.fy),
         "cx_abs_err": abs(cx_e - gt.cx),
@@ -655,8 +616,8 @@ def ensure_calib_app(path: Path) -> None:
         )
 
 
-def default_target_specs(target_ids: Iterable[str]) -> List[TargetSpec]:
-    spec_map: Dict[str, TargetSpec] = {
+def default_target_specs(target_ids: Iterable[str]) -> list[TargetSpec]:
+    spec_map: dict[str, TargetSpec] = {
         "checkerboard": TargetSpec("checkerboard", pitch_m=0.025, rows=6, cols=9),
         "circular": TargetSpec("circular", pitch_m=0.02, rows=7, cols=7),
         "doe": TargetSpec("doe", lambda_um=0.6328, period_x_um=43.9, period_y_um=43.9),
@@ -664,9 +625,7 @@ def default_target_specs(target_ids: Iterable[str]) -> List[TargetSpec]:
     specs = []
     for tid in target_ids:
         if tid not in spec_map:
-            raise ValueError(
-                f"Unsupported synthetic target '{tid}'. Supported: {', '.join(spec_map.keys())}"
-            )
+            raise ValueError(f"Unsupported synthetic target '{tid}'. Supported: {', '.join(spec_map.keys())}")
         specs.append(spec_map[tid])
     return specs
 
@@ -678,9 +637,9 @@ def write_markdown_report(
     width: int,
     height: int,
     frames: int,
-    rows: List[Dict[str, object]],
+    rows: list[dict[str, object]],
 ) -> None:
-    by_target: Dict[str, List[Dict[str, object]]] = {}
+    by_target: dict[str, list[dict[str, object]]] = {}
     for row in rows:
         by_target.setdefault(str(row["target"]), []).append(row)
 
@@ -691,12 +650,8 @@ def write_markdown_report(
     lines.append("")
     lines.append(f"- Image size: `{width}x{height}`")
     lines.append(f"- Frames per target: `{frames}`")
-    lines.append(
-        f"- Intrinsics: `fx={gt.fx:.3f}, fy={gt.fy:.3f}, cx={gt.cx:.3f}, cy={gt.cy:.3f}, skew={gt.skew:.3f}`"
-    )
-    dist_str = (
-        ", ".join(f"{v:.4f}" for v in gt.fwd_coeffs) if gt.fwd_coeffs else "all-zero"
-    )
+    lines.append(f"- Intrinsics: `fx={gt.fx:.3f}, fy={gt.fy:.3f}, cx={gt.cx:.3f}, cy={gt.cy:.3f}, skew={gt.skew:.3f}`")
+    dist_str = ", ".join(f"{v:.4f}" for v in gt.fwd_coeffs) if gt.fwd_coeffs else "all-zero"
     lines.append(f"- Ground-truth forward distortion (brown\\_conrady): `[{dist_str}]`")
     lines.append("")
 
@@ -740,11 +695,7 @@ def main() -> None:
     rng = random.Random(args.seed)
 
     repo_root = args.repo_root.resolve()
-    calib_app = (
-        args.calib_app.resolve()
-        if args.calib_app
-        else (repo_root / "build/default/CalibCore")
-    )
+    calib_app = args.calib_app.resolve() if args.calib_app else (repo_root / "build/default/CalibCore")
     ensure_calib_app(calib_app)
 
     target_ids = [t.strip() for t in args.targets.split(",") if t.strip()]
@@ -796,7 +747,7 @@ def main() -> None:
     )
 
     # 1) Generate synthetic image datasets per target.
-    generated_counts: Dict[str, int] = {}
+    generated_counts: dict[str, int] = {}
     for spec in target_specs:
         tdir = datasets_root / spec.target_id
         n = generate_dataset(
@@ -810,7 +761,7 @@ def main() -> None:
         )
         generated_counts[spec.target_id] = n
 
-    rows: List[Dict[str, object]] = []
+    rows: list[dict[str, object]] = []
     app_work = results_root / "_app_work"
     # 2) Run CalibCore for each target x camera_model.
     for spec in target_specs:
@@ -829,7 +780,7 @@ def main() -> None:
                 max_iterations=args.max_iterations,
             )
 
-            record: Dict[str, object] = {
+            record: dict[str, object] = {
                 "target": spec.target_id,
                 "camera_model": model_id,
                 "return_code": rc,
@@ -868,23 +819,17 @@ def main() -> None:
                             "json_loaded": True,
                             "converged": bool(payload.get("converged", False)),
                             "rms_reprojection_px": float(
-                                payload.get("quality", {}).get(
-                                    "rmsReprojectionError", float("nan")
-                                )
+                                payload.get("quality", {}).get("rmsReprojectionError", float("nan"))
                             ),
                             "max_reprojection_px": float(
-                                payload.get("quality", {}).get(
-                                    "maxReprojectionError", float("nan")
-                                )
+                                payload.get("quality", {}).get("maxReprojectionError", float("nan"))
                             ),
                             "forward_dist_l2": dist_l2,
                         }
                     )
                     record.update(errs)
                 except Exception as exc:  # pylint: disable=broad-except
-                    record["stderr_tail"] = (
-                        f"{record['stderr_tail']} JSON_PARSE_ERROR: {exc}"
-                    )
+                    record["stderr_tail"] = f"{record['stderr_tail']} JSON_PARSE_ERROR: {exc}"
             rows.append(record)
 
     # 3) Persist machine-readable benchmark outputs.
@@ -916,7 +861,7 @@ def main() -> None:
         writer.writeheader()
         writer.writerows(rows)
 
-    by_target: Dict[str, List[Dict[str, object]]] = {}
+    by_target: dict[str, list[dict[str, object]]] = {}
     for row in rows:
         by_target.setdefault(str(row["target"]), []).append(row)
     summary_csv = run_root / "summary_best_by_target.csv"
@@ -940,8 +885,7 @@ def main() -> None:
                 continue
             valid.sort(
                 key=lambda r: (
-                    metric_value(r, "fx_rel_err_pct")
-                    + metric_value(r, "fy_rel_err_pct"),
+                    metric_value(r, "fx_rel_err_pct") + metric_value(r, "fy_rel_err_pct"),
                     metric_value(r, "runtime_sec"),
                 )
             )

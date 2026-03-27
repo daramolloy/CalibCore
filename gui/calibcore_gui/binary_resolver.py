@@ -174,8 +174,7 @@ def resolve_calibcore_binary() -> Path | None:
     if len(found) > 1:
         _last_resolution_error = (
             "Multiple CalibCore binaries found; "
-            "please select one via Locate binary…\n"
-            + "\n".join(f"- {p}" for p in found)
+            "please select one via Locate binary…\n" + "\n".join(f"- {p}" for p in found)
         )
     return None
 

@@ -13,7 +13,7 @@
       "binaryDir": "${sourceDir}/build/default",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
-        "UCC_WARNINGS_AS_ERRORS": "ON"
+        "CALIBCORE_WARNINGS_AS_ERRORS": "ON"
       }
     },
     {
@@ -32,7 +32,7 @@
       "binaryDir": "${sourceDir}/build/analyze",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
-        "UCC_ENABLE_CLANG_TIDY": "ON"
+        "CALIBCORE_ENABLE_CLANG_TIDY": "ON"
       }
     },
     {
@@ -42,7 +42,7 @@
       "binaryDir": "${sourceDir}/build/asan-ubsan",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
-        "UCC_ENABLE_SANITIZERS": "ON"
+        "CALIBCORE_ENABLE_SANITIZERS": "ON"
       }
     }
   ],

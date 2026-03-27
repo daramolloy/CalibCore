@@ -32,7 +32,7 @@ import math
 import random
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 import numpy as np
 
@@ -54,7 +54,7 @@ import benchmark_synthetic as _bs  # noqa: E402
 _ORIGINAL_SAMPLE_POSE = _bs.sample_pose
 
 
-def _pose_stable(rng: random.Random) -> Tuple[np.ndarray, np.ndarray]:
+def _pose_stable(rng: random.Random) -> tuple[np.ndarray, np.ndarray]:
     """Board pose variety for intrinsic calibration (tilts + translation)."""
     rx = math.radians(rng.uniform(-40.0, 40.0))
     ry = math.radians(rng.uniform(-40.0, 40.0))
@@ -63,22 +63,19 @@ def _pose_stable(rng: random.Random) -> Tuple[np.ndarray, np.ndarray]:
     tz = rng.uniform(0.75, 1.65)
     tx = rng.uniform(-0.26, 0.26)
     ty = rng.uniform(-0.20, 0.20)
-    return _bs.rvec_from_euler(rx, ry, rz), np.array(
-        [[tx], [ty], [tz]], dtype=np.float64
-    )
+    return _bs.rvec_from_euler(rx, ry, rz), np.array([[tx], [ty], [tz]], dtype=np.float64)
 
 
 from benchmark_synthetic import (  # noqa: E402
     CalibCamera,
     TargetSpec,
+    points_visible,
     pts_to_camera_frame,
     render_checkerboard,
-    render_dot_grid,
     render_doe_diffraction,
-    points_visible,
+    render_dot_grid,
 )
 from calib_render import available_models  # noqa: E402
-
 
 # ---------------------------------------------------------------------------
 # Default radial_poly_cam ground truth (polynomial rho(theta) = sum a_k theta^k)
@@ -96,9 +93,7 @@ DOE_PERIOD_Y_UM = 43.9
 DOE_EULER_MAX_DEG = (0.5, 0.5, 0.5)
 
 
-def _default_intrinsics(
-    width: int, height: int
-) -> Tuple[float, float, float, float, float]:
+def _default_intrinsics(width: int, height: int) -> tuple[float, float, float, float, float]:
     fx = width * 0.92
     fy = width * 0.905
     cx = (width - 1) * 0.5
@@ -110,17 +105,15 @@ def _default_intrinsics(
 def make_gt_camera(
     width: int,
     height: int,
-    fwd: Optional[List[float]] = None,
-    skew: Optional[float] = None,
+    fwd: list[float] | None = None,
+    skew: float | None = None,
 ) -> CalibCamera:
     fx, fy, cx, cy, sk = _default_intrinsics(width, height)
     if skew is not None:
         sk = skew
     coeffs = list(fwd) if fwd is not None else list(DEFAULT_RADIAL_POLY_FWD)
     if "radial_poly_cam" not in available_models():
-        raise RuntimeError(
-            "radial_poly_cam not registered — rebuild calib-render / calib-models."
-        )
+        raise RuntimeError("radial_poly_cam not registered — rebuild calib-render / calib-models.")
     return CalibCamera(
         model_id="radial_poly_cam",
         fx=fx,
@@ -140,7 +133,7 @@ def apply_realism(
     noise_sigma: float = 2.8,
     vignetting: float = 0.32,
     color_jitter: float = 4.0,
-    jpeg_quality: Optional[int] = None,
+    jpeg_quality: int | None = None,
 ) -> np.ndarray:
     """Apply mild sensor/camera realism on top of synthetic render (optional)."""
     f = bgr.astype(np.float32)
@@ -182,9 +175,7 @@ def render_charuco(
     squares_x = cols + 1
     squares_y = rows + 1
     aruco_dict = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
-    board = cv2.aruco.CharucoBoard(
-        (squares_x, squares_y), square_m, marker_m, aruco_dict
-    )
+    board = cv2.aruco.CharucoBoard((squares_x, squares_y), square_m, marker_m, aruco_dict)
 
     board_w = squares_x * board_cell_px
     board_h = squares_y * board_cell_px
@@ -219,9 +210,7 @@ def render_charuco(
         hmat = cv2.getPerspectiveTransform(src, outer_pin.astype(np.float32))
         ideal = np.full((height, width, 3), 245, dtype=np.uint8)
         warped = cv2.warpPerspective(tex, hmat, (width, height))
-        mask = cv2.warpPerspective(
-            np.full((board_h, board_w), 255, dtype=np.uint8), hmat, (width, height)
-        )
+        mask = cv2.warpPerspective(np.full((board_h, board_w), 255, dtype=np.uint8), hmat, (width, height))
         ideal[mask > 0] = warped[mask > 0]
         map_x, map_y = camera.distortion_remap(width, height)
         frame = cv2.remap(
@@ -248,9 +237,9 @@ def generate_target_frames(
     n_frames: int,
     rng: random.Random,
     realism: bool,
-    jpeg_quality: Optional[int],
+    jpeg_quality: int | None,
     charuco_marker_m: float,
-    frame_progress: Optional[Any] = None,
+    frame_progress: Any | None = None,
 ) -> int:
     """If ``frame_progress`` is set (e.g. a ``tqdm`` bar), ``.update(1)`` is called per image written."""
     out_subdir.mkdir(parents=True, exist_ok=True)
@@ -267,18 +256,10 @@ def generate_target_frames(
         if target_id == "checkerboard":
             ok = render_checkerboard(path, width, height, spec, camera, rng)
         elif target_id == "circular":
-            ok = render_dot_grid(
-                path, width, height, spec, camera, rng, radius_px=11, invert=False
-            )
+            ok = render_dot_grid(path, width, height, spec, camera, rng, radius_px=11, invert=False)
         elif target_id == "doe":
-            if (
-                spec.lambda_um is None
-                or spec.period_x_um is None
-                or spec.period_y_um is None
-            ):
-                raise ValueError(
-                    "DoE TargetSpec requires lambda_um, period_x_um, period_y_um"
-                )
+            if spec.lambda_um is None or spec.period_x_um is None or spec.period_y_um is None:
+                raise ValueError("DoE TargetSpec requires lambda_um, period_x_um, period_y_um")
             ok = render_doe_diffraction(
                 path,
                 width,
@@ -333,7 +314,7 @@ def write_readme(
     out_dir: Path,
     width: int,
     height: int,
-    targets_meta: List[Dict[str, Any]],
+    targets_meta: list[dict[str, Any]],
 ) -> None:
     lines = [
         "# Synthetic intrinsic dataset — `radial_poly_cam` ground truth",
@@ -350,9 +331,7 @@ def write_readme(
         "",
     ]
     for t in targets_meta:
-        lines.append(
-            f"- **{t['id']}** — {t['frames']} frames, `{t['subdir']}/images/frame_XXX.png`"
-        )
+        lines.append(f"- **{t['id']}** — {t['frames']} frames, `{t['subdir']}/images/frame_XXX.png`")
         if t["id"] == "doe":
             lines.append(
                 "  - Run: `--target doe` with `--target-config` "
@@ -360,9 +339,7 @@ def write_readme(
                 "correspondences are integer diffraction orders (m,n), not a planar grid."
             )
         else:
-            lines.append(
-                f"  - Run: `--target {t['id']}` with rows/cols/square-size as in `manifest.json`."
-            )
+            lines.append(f"  - Run: `--target {t['id']}` with rows/cols/square-size as in `manifest.json`.")
     lines.extend(
         [
             "",
@@ -423,9 +400,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--image-height", type=int, default=1200)
     p.add_argument("--frames-per-target", type=int, default=36)
     p.add_argument("--seed", type=int, default=20260320)
-    p.add_argument(
-        "--no-realism", action="store_true", help="Skip noise/vignetting/color jitter."
-    )
+    p.add_argument("--no-realism", action="store_true", help="Skip noise/vignetting/color jitter.")
     p.add_argument(
         "--jpeg-quality",
         type=int,
@@ -466,7 +441,7 @@ def main() -> None:
     camera = make_gt_camera(w, h)
     fx, fy, cx, cy, sk = _default_intrinsics(w, h)
 
-    target_specs: Dict[str, TargetSpec] = {
+    target_specs: dict[str, TargetSpec] = {
         "checkerboard": TargetSpec("checkerboard", pitch_m=0.025, rows=6, cols=9),
         "circular": TargetSpec("circular", pitch_m=0.02, rows=7, cols=7),
         "charuco": TargetSpec("charuco", pitch_m=0.025, rows=6, cols=9),
@@ -481,12 +456,10 @@ def main() -> None:
     want = [t.strip() for t in args.targets.split(",") if t.strip()]
     for tid in want:
         if tid not in target_specs:
-            raise SystemExit(
-                f"Unknown target '{tid}'. Choose from {list(target_specs.keys())}"
-            )
+            raise SystemExit(f"Unknown target '{tid}'. Choose from {list(target_specs.keys())}")
 
     schema_names = ["a1", "a2", "a3", "a4", "a5"]
-    gt_payload: Dict[str, Any] = {
+    gt_payload: dict[str, Any] = {
         "version": 1,
         "generator": "generate_radial_poly_synthetic_dataset.py",
         "camera_model": "radial_poly_cam",
@@ -506,8 +479,8 @@ def main() -> None:
         "seed": args.seed,
     }
 
-    manifest_targets: List[Dict[str, Any]] = []
-    meta_for_readme: List[Dict[str, Any]] = []
+    manifest_targets: list[dict[str, Any]] = []
+    meta_for_readme: list[dict[str, Any]] = []
 
     for tid in want:
         spec = target_specs[tid]
@@ -525,7 +498,7 @@ def main() -> None:
             jpeg_quality=args.jpeg_quality,
             charuco_marker_m=args.charuco_marker_size,
         )
-        entry: Dict[str, Any] = {
+        entry: dict[str, Any] = {
             "id": tid,
             "subdir": tid,
             "frames": n,
@@ -567,9 +540,7 @@ def main() -> None:
         )
         (doe_dir / "target_config_snippet.yaml").write_text(snippet, encoding="utf-8")
 
-    (out_dir / "ground_truth.json").write_text(
-        json.dumps(gt_payload, indent=2), encoding="utf-8"
-    )
+    (out_dir / "ground_truth.json").write_text(json.dumps(gt_payload, indent=2), encoding="utf-8")
     (out_dir / "manifest.json").write_text(
         json.dumps(
             {"targets": manifest_targets, "ground_truth_file": "ground_truth.json"},
@@ -580,9 +551,7 @@ def main() -> None:
     write_readme(out_dir / "README.md", out_dir, w, h, meta_for_readme)
 
     print(f"Wrote dataset under {out_dir}")
-    print(
-        f"  Targets: {', '.join(want)}  ({args.frames_per_target} frames each requested)"
-    )
+    print(f"  Targets: {', '.join(want)}  ({args.frames_per_target} frames each requested)")
     print(f"  Ground truth: {out_dir / 'ground_truth.json'}")
     print(f"  Instructions:  {out_dir / 'README.md'}")
 

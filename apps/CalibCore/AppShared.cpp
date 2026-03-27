@@ -23,6 +23,7 @@
 #include <unistd.h>
 #endif
 
+#include <opencv2/core/persistence.hpp>
 #include <opencv2/imgcodecs.hpp>
 
 #include "calib/core/CalibrationRunConfig.hpp"
@@ -290,6 +291,10 @@ std::string toJsonCalibrationReport(
         os << "    \"cameraModelId\": \"" << escapeJsonString(cfg.cameraModelId) << "\",\n";
         os << "    \"solverId\": \"" << escapeJsonString(cfg.solverId) << "\",\n";
         os << "    \"eepromLayoutId\": \"" << escapeJsonString(cfg.eepromLayoutId) << "\",\n";
+        if (!cfg.referenceCalibrationJsonPath.empty()) {
+            os << "    \"referenceCalibrationJson\": \""
+               << escapeJsonString(cfg.referenceCalibrationJsonPath) << "\",\n";
+        }
         if (report.compareAllBestModelId.has_value()) {
             os << "    \"compareAllSelectedModelId\": \""
                << escapeJsonString(*report.compareAllBestModelId) << "\",\n";
@@ -361,12 +366,47 @@ std::string toJsonCalibrationReport(
     os << "    \"enableOutlierRejection\": "
        << (solverOpts.enableOutlierRejection ? "true" : "false") << ",\n";
     os << "    \"outlierPercentile\": " << solverOpts.outlierPercentile << ",\n";
-    os << "    \"outlierThresholdFloorPx\": " << solverOpts.outlierThresholdFloorPx << "\n";
+    os << "    \"outlierThresholdFloorPx\": " << solverOpts.outlierThresholdFloorPx << ",\n";
+    os << "    \"fixIntrinsicsAndDistortion\": "
+       << (solverOpts.fixIntrinsicsAndDistortion ? "true" : "false") << ",\n";
+    os << "    \"enableFrameOutlierRejection\": "
+       << (solverOpts.enableFrameOutlierRejection ? "true" : "false") << ",\n";
+    os << "    \"frameOutlierMaxPasses\": " << solverOpts.frameOutlierMaxPasses << ",\n";
+    os << "    \"frameOutlierRmsMedianMultiplier\": " << solverOpts.frameOutlierRmsMedianMultiplier
+       << ",\n";
+    os << "    \"frameOutlierMinAbsoluteRmsPx\": " << solverOpts.frameOutlierMinAbsoluteRmsPx
+       << ",\n";
+    os << "    \"frameOutlierMinRemainingFrames\": " << solverOpts.frameOutlierMinRemainingFrames
+       << ",\n";
+    os << "    \"computeIntrinsicCovariance\": "
+       << (solverOpts.computeIntrinsicCovariance ? "true" : "false") << "\n";
     os << "  },\n";
     os << "  \"quality\": {\n";
     os << "    \"rmsReprojectionError\": " << result.quality.rmsReprojectionError << ",\n";
     os << "    \"maxReprojectionError\": " << result.quality.maxReprojectionError << "\n";
     os << "  },\n";
+    if (solverOpts.computeIntrinsicCovariance) {
+        os << "  \"intrinsicUncertainty\": {\n";
+        os << "    \"valid\": " << (result.intrinsicUncertainty.valid ? "true" : "false") << ",\n";
+        os << "    \"failureReason\": \""
+           << escapeJsonString(result.intrinsicUncertainty.failureReason) << "\"";
+        if (result.intrinsicUncertainty.valid) {
+            os << ",\n";
+            os << "    \"fxStdDev\": " << result.intrinsicUncertainty.fxStdDev << ",\n";
+            os << "    \"fyStdDev\": " << result.intrinsicUncertainty.fyStdDev << ",\n";
+            os << "    \"cxStdDev\": " << result.intrinsicUncertainty.cxStdDev << ",\n";
+            os << "    \"cyStdDev\": " << result.intrinsicUncertainty.cyStdDev << ",\n";
+            os << "    \"skewStdDev\": " << result.intrinsicUncertainty.skewStdDev << ",\n";
+            os << "    \"forwardDistortionStdDev\": ";
+            writeArray(os, result.intrinsicUncertainty.forwardDistortionStdDev, 4);
+            os << ",\n";
+            os << "    \"intrinsicsStdDevSpreadRatio\": "
+               << result.intrinsicUncertainty.intrinsicsStdDevSpreadRatio << "\n";
+        } else {
+            os << "\n";
+        }
+        os << "  },\n";
+    }
     if (dist != nullptr && dist->valid) {
         os << "  \"reprojectionResiduals\": {\n";
         os << "    \"definition\": \"Euclidean pixel distance |projected - observed|\",\n";
@@ -498,6 +538,119 @@ makeInitialParameters(const calib::core::ICameraModel &model, int initialWidth, 
     return initial;
 }
 
+namespace {
+
+void readJsonDouble(const cv::FileNode &map, const char *key, double &dst) {
+    const cv::FileNode n = map[key];
+    if (!n.empty()) {
+        dst = n.isReal() ? static_cast<double>(n.real()) : static_cast<double>(static_cast<int>(n));
+    }
+}
+
+void readJsonCoeffSeq(const cv::FileNode &seq, std::vector<double> &out) {
+    out.clear();
+    if (!seq.isSeq()) {
+        return;
+    }
+    for (const auto &item : seq) {
+        if (item.isReal() || item.isInt()) {
+            out.push_back(item.isReal() ? static_cast<double>(item.real())
+                                        : static_cast<double>(static_cast<int>(item)));
+        }
+    }
+}
+
+} // namespace
+
+bool loadParameterBlockFromCalibrationResultJson(const std::string &path,
+                                                 calib::core::ParameterBlock &out,
+                                                 std::string *errorMessage) {
+    cv::FileStorage fs{};
+    try {
+        fs.open(path, cv::FileStorage::READ | cv::FileStorage::FORMAT_JSON);
+    } catch (const std::exception &ex) {
+        if (errorMessage != nullptr) {
+            *errorMessage = ex.what();
+        }
+        return false;
+    } catch (...) {
+        if (errorMessage != nullptr) {
+            *errorMessage = "failed to open calibration JSON";
+        }
+        return false;
+    }
+    if (!fs.isOpened()) {
+        if (errorMessage != nullptr) {
+            *errorMessage = "failed to open calibration JSON";
+        }
+        return false;
+    }
+    const cv::FileNode root = fs.root();
+    std::string modelId{};
+    const cv::FileNode mid = root["intrinsicModelId"];
+    if (!mid.empty()) {
+        modelId = static_cast<std::string>(mid);
+    }
+    if (modelId.empty()) {
+        if (errorMessage != nullptr) {
+            *errorMessage = "missing intrinsicModelId in JSON";
+        }
+        return false;
+    }
+    const cv::FileNode intr = root["intrinsics"];
+    if (!intr.isMap()) {
+        if (errorMessage != nullptr) {
+            *errorMessage = "missing intrinsics map in JSON";
+        }
+        return false;
+    }
+    calib::core::ParameterBlock pb{};
+    pb.cameraModelId = modelId;
+    readJsonDouble(intr, "fx", pb.intrinsics.fx);
+    readJsonDouble(intr, "fy", pb.intrinsics.fy);
+    readJsonDouble(intr, "cx", pb.intrinsics.cx);
+    readJsonDouble(intr, "cy", pb.intrinsics.cy);
+    readJsonDouble(intr, "skew", pb.intrinsics.skew);
+    readJsonCoeffSeq(root["forwardDistortion"], pb.forwardDistortion.coefficients);
+    readJsonCoeffSeq(root["backwardUndistortion"], pb.backwardUndistortion.coefficients);
+    pb.forwardDistortion.name = "loaded_forward";
+    pb.backwardUndistortion.name = "loaded_backward";
+    out = std::move(pb);
+    return true;
+}
+
+bool parameterBlockMatchesCameraModel(const calib::core::ParameterBlock &pb,
+                                      const calib::core::ICameraModel &model,
+                                      std::string *errorMessage) {
+    if (pb.cameraModelId != model.id()) {
+        if (errorMessage != nullptr) {
+            *errorMessage = "JSON intrinsicModelId '" + pb.cameraModelId +
+                            "' does not match camera model '" + model.id() + "'";
+        }
+        return false;
+    }
+    const auto schema = model.schema();
+    if (pb.forwardDistortion.coefficients.size() != schema.forwardCoefficientNames.size()) {
+        if (errorMessage != nullptr) {
+            *errorMessage = "forwardDistortion length " +
+                            std::to_string(pb.forwardDistortion.coefficients.size()) +
+                            " != model forward coefficient count " +
+                            std::to_string(schema.forwardCoefficientNames.size());
+        }
+        return false;
+    }
+    if (pb.backwardUndistortion.coefficients.size() != schema.backwardCoefficientNames.size()) {
+        if (errorMessage != nullptr) {
+            *errorMessage = "backwardUndistortion length " +
+                            std::to_string(pb.backwardUndistortion.coefficients.size()) +
+                            " != model backward coefficient count " +
+                            std::to_string(schema.backwardCoefficientNames.size());
+        }
+        return false;
+    }
+    return true;
+}
+
 void remapAprilTagGeometry(std::vector<calib::core::FrameObservations> &frames, float tagSizeMeters,
                            float tagSpacingMeters, int layoutColumns) {
     std::unordered_set<int> uniqueTagIds{};
@@ -598,10 +751,14 @@ bool validateCalibrationRunConfig(const calib::core::CalibrationRunConfig &optio
         err << "solver.ceres_num_threads must be >= 0 (0 = use hardware concurrency)\n";
         return false;
     }
-    if (options.mode != "single" && options.mode != "compare-all") {
-        err << "mode must be one of: single, compare-all\n";
+    if (options.mode != "single" && options.mode != "compare-all" &&
+        options.mode != "validate-intrinsics") {
+        err << "mode must be one of: single, compare-all, validate-intrinsics\n";
         return false;
     }
+    // validate-intrinsics: core::validateCalibrationRunConfig (above) requires
+    // paths.reference_calibration_json (or legacy root reference_calibration_json) to be
+    // non-empty and to point to an existing regular file before load.
     auto contains = [](const std::vector<std::string> &ids, const std::string &id) {
         return std::find(ids.begin(), ids.end(), id) != ids.end();
     };
@@ -609,7 +766,7 @@ bool validateCalibrationRunConfig(const calib::core::CalibrationRunConfig &optio
         err << "Invalid target id '" << options.targetId << "'\n";
         return false;
     }
-    if (options.mode == "single" &&
+    if ((options.mode == "single" || options.mode == "validate-intrinsics") &&
         !contains(calib::core::availableCameraModelIds(), options.cameraModelId)) {
         err << "Invalid camera model id '" << options.cameraModelId << "'\n";
         return false;
@@ -745,6 +902,32 @@ void printCalibrationReportFull(
     std::cout << "\n--- Reprojection errors (solver aggregate) ---\n";
     std::cout << "RMS (px): " << result.quality.rmsReprojectionError << "\n";
     std::cout << "Max (px): " << result.quality.maxReprojectionError << "\n";
+
+    if (solverOpts.computeIntrinsicCovariance) {
+        std::cout << "\n--- Intrinsic uncertainty (marginal std dev, Ceres covariance) ---\n";
+        if (result.intrinsicUncertainty.valid) {
+            std::cout << "fx, fy, cx, cy, skew (1-sigma): " << result.intrinsicUncertainty.fxStdDev
+                      << ", " << result.intrinsicUncertainty.fyStdDev << ", "
+                      << result.intrinsicUncertainty.cxStdDev << ", "
+                      << result.intrinsicUncertainty.cyStdDev << ", "
+                      << result.intrinsicUncertainty.skewStdDev << "\n";
+            std::cout << "intrinsicsStdDevSpreadRatio: "
+                      << result.intrinsicUncertainty.intrinsicsStdDevSpreadRatio << "\n";
+            if (!result.intrinsicUncertainty.forwardDistortionStdDev.empty()) {
+                std::cout << "forwardDistortion std dev (per coeff): ";
+                for (std::size_t i = 0;
+                     i < result.intrinsicUncertainty.forwardDistortionStdDev.size(); ++i) {
+                    if (i > 0) {
+                        std::cout << ", ";
+                    }
+                    std::cout << result.intrinsicUncertainty.forwardDistortionStdDev[i];
+                }
+                std::cout << "\n";
+            }
+        } else {
+            std::cout << "Not available: " << result.intrinsicUncertainty.failureReason << "\n";
+        }
+    }
 
     if (dist != nullptr && dist->valid) {
         std::cout << "\n--- Reprojection residuals (post-solve, all points) ---\n";

@@ -11,10 +11,10 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-option(UCC_BUILD_TESTS "Build tests" ON)
-option(UCC_WARNINGS_AS_ERRORS "Treat warnings as errors" OFF)
-option(UCC_ENABLE_SANITIZERS "Enable Address/Undefined sanitizers" OFF)
-option(UCC_ENABLE_CLANG_TIDY "Enable clang-tidy during build" OFF)
+option(CALIBCORE_BUILD_TESTS "Build tests" ON)
+option(CALIBCORE_WARNINGS_AS_ERRORS "Treat warnings as errors" OFF)
+option(CALIBCORE_ENABLE_SANITIZERS "Enable Address/Undefined sanitizers" OFF)
+option(CALIBCORE_ENABLE_CLANG_TIDY "Enable clang-tidy during build" OFF)
 
 find_package(OpenCV QUIET CONFIG COMPONENTS core calib3d imgcodecs imgproc aruco)
 if(NOT OpenCV_FOUND)
@@ -26,9 +26,9 @@ if(NOT Ceres_FOUND)
     find_package(Ceres REQUIRED)
 endif()
 
-set(UCC_OPENCV_LINK_LIBS)
+set(CALIBCORE_OPENCV_LINK_LIBS)
 if(TARGET OpenCV::opencv_core)
-    list(APPEND UCC_OPENCV_LINK_LIBS
+    list(APPEND CALIBCORE_OPENCV_LINK_LIBS
         OpenCV::opencv_core
         OpenCV::opencv_calib3d
         OpenCV::opencv_imgcodecs
@@ -36,7 +36,7 @@ if(TARGET OpenCV::opencv_core)
         OpenCV::opencv_aruco
     )
 elseif(TARGET opencv_core)
-    list(APPEND UCC_OPENCV_LINK_LIBS
+    list(APPEND CALIBCORE_OPENCV_LINK_LIBS
         opencv_core
         opencv_calib3d
         opencv_imgcodecs
@@ -44,45 +44,45 @@ elseif(TARGET opencv_core)
         opencv_aruco
     )
 else()
-    list(APPEND UCC_OPENCV_LINK_LIBS ${OpenCV_LIBS})
+    list(APPEND CALIBCORE_OPENCV_LINK_LIBS ${OpenCV_LIBS})
 endif()
 
 if(TARGET Ceres::ceres)
-    set(UCC_CERES_TARGET Ceres::ceres)
+    set(CALIBCORE_CERES_TARGET Ceres::ceres)
 elseif(TARGET ceres)
-    set(UCC_CERES_TARGET ceres)
+    set(CALIBCORE_CERES_TARGET ceres)
 else()
     message(FATAL_ERROR "Could not determine Ceres target to link.")
 endif()
 
-add_library(ucc-project-options INTERFACE)
-target_compile_features(ucc-project-options INTERFACE cxx_std_20)
+add_library(calibcore-project-options INTERFACE)
+target_compile_features(calibcore-project-options INTERFACE cxx_std_20)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    target_compile_options(ucc-project-options INTERFACE -Wall -Wextra -Wpedantic)
-    if(UCC_WARNINGS_AS_ERRORS)
-        target_compile_options(ucc-project-options INTERFACE -Werror)
+    target_compile_options(calibcore-project-options INTERFACE -Wall -Wextra -Wpedantic)
+    if(CALIBCORE_WARNINGS_AS_ERRORS)
+        target_compile_options(calibcore-project-options INTERFACE -Werror)
     endif()
 
-    if(UCC_ENABLE_SANITIZERS)
-        target_compile_options(ucc-project-options INTERFACE
+    if(CALIBCORE_ENABLE_SANITIZERS)
+        target_compile_options(calibcore-project-options INTERFACE
             -fsanitize=address
             -fsanitize=undefined
             -fno-omit-frame-pointer
         )
-        target_link_options(ucc-project-options INTERFACE
+        target_link_options(calibcore-project-options INTERFACE
             -fsanitize=address
             -fsanitize=undefined
         )
     endif()
 endif()
 
-if(UCC_ENABLE_CLANG_TIDY)
-    find_program(UCC_CLANG_TIDY_BIN NAMES clang-tidy)
-    if(NOT UCC_CLANG_TIDY_BIN)
-        message(FATAL_ERROR "UCC_ENABLE_CLANG_TIDY=ON but clang-tidy was not found.")
+if(CALIBCORE_ENABLE_CLANG_TIDY)
+    find_program(CALIBCORE_CLANG_TIDY_BIN NAMES clang-tidy)
+    if(NOT CALIBCORE_CLANG_TIDY_BIN)
+        message(FATAL_ERROR "CALIBCORE_ENABLE_CLANG_TIDY=ON but clang-tidy was not found.")
     endif()
     set(CMAKE_CXX_CLANG_TIDY
-        ${UCC_CLANG_TIDY_BIN}
+        ${CALIBCORE_CLANG_TIDY_BIN}
         -p=${CMAKE_BINARY_DIR}
     )
 endif()
@@ -102,8 +102,8 @@ target_include_directories(calib-core
 )
 target_link_libraries(calib-core
     PUBLIC
-        ucc-project-options
-        ${UCC_OPENCV_LINK_LIBS}
+        calibcore-project-options
+        ${CALIBCORE_OPENCV_LINK_LIBS}
 )
 
 add_library(calib-targets
@@ -122,7 +122,7 @@ target_include_directories(calib-targets
 target_link_libraries(calib-targets
     PUBLIC
         calib-core
-        ${UCC_OPENCV_LINK_LIBS}
+        ${CALIBCORE_OPENCV_LINK_LIBS}
 )
 
 add_library(calib-models
@@ -150,7 +150,7 @@ target_include_directories(calib-models
 target_link_libraries(calib-models
     PUBLIC
         calib-core
-        ucc-project-options
+        calibcore-project-options
 )
 
 add_library(calib-solvers
@@ -165,8 +165,8 @@ target_link_libraries(calib-solvers
     PUBLIC
         calib-core
         calib-models
-        ${UCC_OPENCV_LINK_LIBS}
-        ${UCC_CERES_TARGET}
+        ${CALIBCORE_OPENCV_LINK_LIBS}
+        ${CALIBCORE_CERES_TARGET}
 )
 
 add_library(calib-eeprom
@@ -181,7 +181,7 @@ target_include_directories(calib-eeprom
 target_link_libraries(calib-eeprom
     PUBLIC
         calib-core
-        ucc-project-options
+        calibcore-project-options
 )
 
 add_executable(CalibCore
@@ -203,7 +203,7 @@ target_link_libraries(CalibCore
 )
 target_compile_definitions(CalibCore
     PRIVATE
-        "UCC_VERSION_STRING=\"${PROJECT_VERSION}\""
+        "CALIBCORE_VERSION_STRING=\"${PROJECT_VERSION}\""
 )
 
 # ---- Python rendering bridge (ctypes, no pybind11 needed) ----------------
@@ -230,9 +230,9 @@ target_link_libraries(calib-render
         calib-targets
         calib-solvers
         calib-eeprom
-        ${UCC_OPENCV_LINK_LIBS}
-        ${UCC_CERES_TARGET}
-        ucc-project-options
+        ${CALIBCORE_OPENCV_LINK_LIBS}
+        ${CALIBCORE_CERES_TARGET}
+        calibcore-project-options
 )
 # Strip the default "lib" prefix so ctypes can find it as "calib_render.so".
 set_target_properties(calib-render PROPERTIES
@@ -240,7 +240,7 @@ set_target_properties(calib-render PROPERTIES
     OUTPUT_NAME "calib_render"
 )
 
-if(UCC_BUILD_TESTS)
+if(CALIBCORE_BUILD_TESTS)
     include(CTest)
     enable_testing()
     add_subdirectory(tests)

@@ -40,7 +40,6 @@ import ctypes
 import os
 import pathlib
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 
@@ -122,7 +121,7 @@ def _load_lib() -> ctypes.CDLL:
 
 
 # Module-level lazy singleton — avoids repeated dlopen calls.
-_lib: Optional[ctypes.CDLL] = None
+_lib: ctypes.CDLL | None = None
 
 
 def _get_lib() -> ctypes.CDLL:
@@ -141,11 +140,11 @@ def _as_dp(arr: np.ndarray) -> ctypes.POINTER(ctypes.c_double):  # type: ignore[
 # ---------------------------------------------------------------------------
 
 
-def available_models() -> List[str]:
+def available_models() -> list[str]:
     """Return list of all registered camera model IDs."""
     lib = _get_lib()
     ptr = lib.calib_list_models()
-    ids: List[str] = []
+    ids: list[str] = []
     i = 0
     while ptr[i] is not None:
         ids.append(ptr[i].decode())
@@ -184,8 +183,8 @@ class CalibCamera:
     cx: float
     cy: float
     skew: float = 0.0
-    fwd_coeffs: List[float] = field(default_factory=list)
-    bwd_coeffs: List[float] = field(default_factory=list)
+    fwd_coeffs: list[float] = field(default_factory=list)
+    bwd_coeffs: list[float] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         # Lazy cache for distortion_remap — expensive to compute but identical for
@@ -197,18 +196,10 @@ class CalibCamera:
     # ------------------------------------------------------------------
 
     def _fwd_arr(self) -> np.ndarray:
-        return (
-            np.asarray(self.fwd_coeffs, dtype=np.float64)
-            if self.fwd_coeffs
-            else np.empty(0, dtype=np.float64)
-        )
+        return np.asarray(self.fwd_coeffs, dtype=np.float64) if self.fwd_coeffs else np.empty(0, dtype=np.float64)
 
     def _bwd_arr(self) -> np.ndarray:
-        return (
-            np.asarray(self.bwd_coeffs, dtype=np.float64)
-            if self.bwd_coeffs
-            else np.empty(0, dtype=np.float64)
-        )
+        return np.asarray(self.bwd_coeffs, dtype=np.float64) if self.bwd_coeffs else np.empty(0, dtype=np.float64)
 
     def _intrinsics_args(self):
         return (
@@ -286,9 +277,7 @@ class CalibCamera:
     # distortion_remap
     # ------------------------------------------------------------------
 
-    def distortion_remap(
-        self, width: int, height: int
-    ) -> Tuple[np.ndarray, np.ndarray]:
+    def distortion_remap(self, width: int, height: int) -> tuple[np.ndarray, np.ndarray]:
         """Compute a cv2.remap-compatible distortion map (result is cached per resolution).
 
         For each distorted output pixel ``(x_d, y_d)`` the map gives the
@@ -303,9 +292,7 @@ class CalibCamera:
         -------
         map_x, map_y : np.ndarray float32, shape (height, width)
         """
-        cache: Dict[Tuple[int, int], Tuple[np.ndarray, np.ndarray]] = (
-            object.__getattribute__(self, "_remap_cache")
-        )
+        cache: dict[tuple[int, int], tuple[np.ndarray, np.ndarray]] = object.__getattribute__(self, "_remap_cache")
         key = (width, height)
         if key not in cache:
             xs = np.arange(width, dtype=np.float64)
@@ -316,16 +303,8 @@ class CalibCamera:
             # Unproject corrects lens distortion; re-project with ideal pinhole gives
             # the undistorted source coordinate for each distorted output pixel.
             rays = self.unproject(pixels)
-            map_x = (
-                (self.fx * rays[:, 0] / rays[:, 2] + self.cx)
-                .reshape(height, width)
-                .astype(np.float32)
-            )
-            map_y = (
-                (self.fy * rays[:, 1] / rays[:, 2] + self.cy)
-                .reshape(height, width)
-                .astype(np.float32)
-            )
+            map_x = (self.fx * rays[:, 0] / rays[:, 2] + self.cx).reshape(height, width).astype(np.float32)
+            map_y = (self.fy * rays[:, 1] / rays[:, 2] + self.cy).reshape(height, width).astype(np.float32)
             cache[key] = (map_x, map_y)
         return cache[key]
 
@@ -333,7 +312,7 @@ class CalibCamera:
     # as_pinhole  (zero-distortion variant, useful for base rendering)
     # ------------------------------------------------------------------
 
-    def as_pinhole(self) -> "CalibCamera":
+    def as_pinhole(self) -> CalibCamera:
         """Return a copy with the same intrinsics but no distortion coefficients."""
         return CalibCamera(
             model_id="pinhole",

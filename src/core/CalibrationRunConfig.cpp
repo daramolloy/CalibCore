@@ -6,6 +6,7 @@
 #include "calib/core/CalibrationRunConfig.hpp"
 
 #include <exception>
+#include <filesystem>
 
 #include <opencv2/core/persistence.hpp>
 
@@ -90,6 +91,7 @@ void readLegacyFlatRoot(const cv::FileNode &root, CalibrationRunConfig &cfg) {
     readString(root, "images_dir", cfg.imagesDir);
     readString(root, "image_input", cfg.imageInputKind);
     readString(root, "target_config", cfg.targetConfigPath);
+    readString(root, "reference_calibration_json", cfg.referenceCalibrationJsonPath);
     readString(root, "target", cfg.targetId);
     readString(root, "camera_model", cfg.cameraModelId);
     readString(root, "solver", cfg.solverId);
@@ -109,6 +111,20 @@ void readLegacyFlatRoot(const cv::FileNode &root, CalibrationRunConfig &cfg) {
     readDouble(root, "max_abs_distortion", cfg.solver.maxAbsDistortionCoeff);
     readDouble(root, "outlier_percentile", cfg.solver.outlierPercentile);
     readDouble(root, "outlier_threshold_floor_px", cfg.solver.outlierThresholdFloorPx);
+    readBool(root, "fix_intrinsics_and_distortion", cfg.solver.fixIntrinsicsAndDistortion);
+    readBool(root, "compute_intrinsic_covariance", cfg.solver.computeIntrinsicCovariance);
+    readBool(root, "frame_outlier_rejection", cfg.solver.enableFrameOutlierRejection);
+    readInt(root, "frame_outlier_max_passes", cfg.solver.frameOutlierMaxPasses);
+    readDouble(root, "frame_outlier_rms_median_multiplier",
+               cfg.solver.frameOutlierRmsMedianMultiplier);
+    readDouble(root, "frame_outlier_min_absolute_rms_px", cfg.solver.frameOutlierMinAbsoluteRmsPx);
+    {
+        int minRem = static_cast<int>(cfg.solver.frameOutlierMinRemainingFrames);
+        readInt(root, "frame_outlier_min_remaining_frames", minRem);
+        if (minRem >= 1) {
+            cfg.solver.frameOutlierMinRemainingFrames = static_cast<std::size_t>(minRem);
+        }
+    }
     readString(root, "ceres_linear_solver_type", cfg.solver.ceres.linearSolverType);
     readString(root, "ceres_trust_region_strategy_type", cfg.solver.ceres.trustRegionStrategyType);
     readString(root, "ceres_minimizer_type", cfg.solver.ceres.minimizerType);
@@ -216,6 +232,7 @@ void readPaths(const cv::FileNode &paths, CalibrationRunConfig &cfg) {
     readString(paths, "images_dir", cfg.imagesDir);
     readString(paths, "image_input", cfg.imageInputKind);
     readString(paths, "target_config", cfg.targetConfigPath);
+    readString(paths, "reference_calibration_json", cfg.referenceCalibrationJsonPath);
 }
 
 void readTargetGeometry(const cv::FileNode &tg, CalibrationRunConfig &cfg) {
@@ -256,6 +273,20 @@ void readSolver(const cv::FileNode &sol, CalibrationRunConfig &cfg) {
     readBool(sol, "outlier_rejection", cfg.solver.enableOutlierRejection);
     readDouble(sol, "outlier_percentile", cfg.solver.outlierPercentile);
     readDouble(sol, "outlier_threshold_floor_px", cfg.solver.outlierThresholdFloorPx);
+    readBool(sol, "fix_intrinsics_and_distortion", cfg.solver.fixIntrinsicsAndDistortion);
+    readBool(sol, "compute_intrinsic_covariance", cfg.solver.computeIntrinsicCovariance);
+    readBool(sol, "frame_outlier_rejection", cfg.solver.enableFrameOutlierRejection);
+    readInt(sol, "frame_outlier_max_passes", cfg.solver.frameOutlierMaxPasses);
+    readDouble(sol, "frame_outlier_rms_median_multiplier",
+               cfg.solver.frameOutlierRmsMedianMultiplier);
+    readDouble(sol, "frame_outlier_min_absolute_rms_px", cfg.solver.frameOutlierMinAbsoluteRmsPx);
+    {
+        int minRem = static_cast<int>(cfg.solver.frameOutlierMinRemainingFrames);
+        readInt(sol, "frame_outlier_min_remaining_frames", minRem);
+        if (minRem >= 1) {
+            cfg.solver.frameOutlierMinRemainingFrames = static_cast<std::size_t>(minRem);
+        }
+    }
     readString(sol, "ceres_linear_solver_type", cfg.solver.ceres.linearSolverType);
     readString(sol, "ceres_trust_region_strategy_type", cfg.solver.ceres.trustRegionStrategyType);
     readString(sol, "ceres_minimizer_type", cfg.solver.ceres.minimizerType);
@@ -388,6 +419,7 @@ void readNestedOverrides(const cv::FileNode &root, CalibrationRunConfig &cfg) {
     readString(root, "images_dir", cfg.imagesDir);
     readString(root, "image_input", cfg.imageInputKind);
     readString(root, "target_config", cfg.targetConfigPath);
+    readString(root, "reference_calibration_json", cfg.referenceCalibrationJsonPath);
 }
 
 } // namespace
@@ -457,7 +489,7 @@ void writeDefaultCalibrationRunConfigYaml(std::ostream &os) {
           "config_version: "
        << d.configVersion
        << "\n"
-          "# mode: single | compare-all\n"
+          "# mode: single | compare-all | validate-intrinsics\n"
           "mode: single\n"
           "\n"
           "# --- Optional nested layout (recommended for new projects) ----------------\n"
@@ -484,6 +516,9 @@ void writeDefaultCalibrationRunConfigYaml(std::ostream &os) {
           "  images_dir: \"\"\n"
           "  # target_config: optional OpenCV YAML for target geometry\n"
           "  target_config: \"\"\n"
+          "  # reference_calibration_json: prior outputs/calibration_result.json for "
+          "validate-intrinsics\n"
+          "  reference_calibration_json: \"\"\n"
           "\n"
           "target_geometry:\n"
           "  planar:\n"
@@ -537,6 +572,31 @@ void writeDefaultCalibrationRunConfigYaml(std::ostream &os) {
        << "\n"
           "  outlier_threshold_floor_px: "
        << d.solver.outlierThresholdFloorPx
+       << "\n"
+          "  # Optional: marginal std dev of intrinsics from Ceres covariance (see README)\n"
+          "  compute_intrinsic_covariance: "
+       << (d.solver.computeIntrinsicCovariance ? 1 : 0)
+       << "\n"
+          "  # whole-frame: drop views with high per-frame RMS, then re-optimize (non-DoE)\n"
+          "  frame_outlier_rejection: "
+       << (d.solver.enableFrameOutlierRejection ? 1 : 0)
+       << "\n"
+          "  frame_outlier_max_passes: "
+       << d.solver.frameOutlierMaxPasses
+       << "\n"
+          "  frame_outlier_rms_median_multiplier: "
+       << d.solver.frameOutlierRmsMedianMultiplier
+       << "\n"
+          "  frame_outlier_min_absolute_rms_px: "
+       << d.solver.frameOutlierMinAbsoluteRmsPx
+       << "\n"
+          "  frame_outlier_min_remaining_frames: "
+       << d.solver.frameOutlierMinRemainingFrames
+       << "\n"
+          "  # fix_intrinsics_and_distortion: 1 = optimize poses only (set automatically for "
+          "validate-intrinsics)\n"
+          "  fix_intrinsics_and_distortion: "
+       << (d.solver.fixIntrinsicsAndDistortion ? 1 : 0)
        << "\n"
           "  # Ceres @c Solver::Options mirror (see docs/ceres_solver_options.md)\n"
           "  ceres_linear_solver_type: "
@@ -857,6 +917,33 @@ bool validateCalibrationRunConfig(const CalibrationRunConfig &cfg, std::string *
             *err = "pipeline.min_convex_hull_image_area_ratio must be in [0, 1] (0 = disabled)";
         }
         return false;
+    }
+    if (cfg.mode == "validate-intrinsics") {
+        if (cfg.referenceCalibrationJsonPath.empty()) {
+            if (err) {
+                *err = "mode validate-intrinsics requires paths.reference_calibration_json "
+                       "(or legacy reference_calibration_json at file root) to point to a "
+                       "calibration_result.json — path is empty";
+            }
+            return false;
+        }
+        const std::filesystem::path refPath(cfg.referenceCalibrationJsonPath);
+        std::error_code ec;
+        if (!std::filesystem::exists(refPath, ec)) {
+            if (err) {
+                *err = "mode validate-intrinsics: reference calibration file does not exist: " +
+                       cfg.referenceCalibrationJsonPath;
+            }
+            return false;
+        }
+        if (!std::filesystem::is_regular_file(refPath, ec)) {
+            if (err) {
+                *err = "mode validate-intrinsics: reference calibration path must be a regular "
+                       "file (not a directory): " +
+                       cfg.referenceCalibrationJsonPath;
+            }
+            return false;
+        }
     }
     return true;
 }

@@ -22,6 +22,8 @@ Each file sets `modules.target` and sane defaults for manual runs from the **rep
 
 **Commented reference for every YAML key:** [`configs/calibration_run_config_reference.yaml`](../configs/calibration_run_config_reference.yaml).
 
+**Whole-frame outlier rejection** (optional; non-DoE): [`docs/frame_outlier_rejection.md`](../../docs/frame_outlier_rejection.md) — `run_*.yaml` files point to this from the `solver:` block where applicable.
+
 **Machine-generated default (no prose comments):** `CalibCore --dump-default-config`.
 
 Adjust `target_geometry`, `paths.target_config`, and `modules.camera_model` to match your print and camera.

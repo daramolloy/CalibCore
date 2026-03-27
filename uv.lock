@@ -22,6 +22,45 @@ wheels = [
 ]
 
 [[package]]
+name = "calibcore"
+version = "0.1.0"
+source = { editable = "." }
+dependencies = [
+    { name = "numpy", version = "2.2.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
+    { name = "numpy", version = "2.4.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
+    { name = "opencv-python-headless" },
+    { name = "tqdm" },
+]
+
+[package.optional-dependencies]
+gui = [
+    { name = "plotly" },
+    { name = "pyside6" },
+    { name = "pyyaml" },
+]
+tune = [
+    { name = "optuna" },
+    { name = "pyyaml" },
+]
+viz = [
+    { name = "matplotlib" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "matplotlib", marker = "extra == 'viz'", specifier = ">=3.8" },
+    { name = "numpy", specifier = ">=1.24" },
+    { name = "opencv-python-headless", specifier = ">=4.8" },
+    { name = "optuna", marker = "extra == 'tune'", specifier = ">=3.0" },
+    { name = "plotly", marker = "extra == 'gui'" },
+    { name = "pyside6", marker = "extra == 'gui'", specifier = ">=6.5" },
+    { name = "pyyaml", marker = "extra == 'gui'", specifier = ">=6.0" },
+    { name = "pyyaml", marker = "extra == 'tune'", specifier = ">=6.0" },
+    { name = "tqdm", specifier = ">=4.66" },
+]
+provides-extras = ["tune", "viz", "gui"]
+
+[[package]]
 name = "colorama"
 version = "0.4.6"
 source = { registry = "https://pypi.org/simple" }
@@ -1215,42 +1254,3 @@ sdist = { url = "https://files.pythonhosted.org/packages/72/94/1a15dd82efb362ac8
 wheels = [
     { url = "https://files.pythonhosted.org/packages/18/67/36e9267722cc04a6b9f15c7f3441c2363321a3ea07da7ae0c0707beb2a9c/typing_extensions-4.15.0-py3-none-any.whl", hash = "sha256:f0fa19c6845758ab08074a0cfa8b7aecb71c999ca73d62883bc25cc018c4e548", size = 44614, upload-time = "2025-08-25T13:49:24.86Z" },
 ]
-
-[[package]]
-name = "ultimate-camera-calibration-benchmarks"
-version = "0.1.0"
-source = { editable = "." }
-dependencies = [
-    { name = "numpy", version = "2.2.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
-    { name = "numpy", version = "2.4.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
-    { name = "opencv-python-headless" },
-    { name = "tqdm" },
-]
-
-[package.optional-dependencies]
-gui = [
-    { name = "plotly" },
-    { name = "pyside6" },
-    { name = "pyyaml" },
-]
-tune = [
-    { name = "optuna" },
-    { name = "pyyaml" },
-]
-viz = [
-    { name = "matplotlib" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "matplotlib", marker = "extra == 'viz'", specifier = ">=3.8" },
-    { name = "numpy", specifier = ">=1.24" },
-    { name = "opencv-python-headless", specifier = ">=4.8" },
-    { name = "optuna", marker = "extra == 'tune'", specifier = ">=3.0" },
-    { name = "plotly", marker = "extra == 'gui'" },
-    { name = "pyside6", marker = "extra == 'gui'", specifier = ">=6.5" },
-    { name = "pyyaml", marker = "extra == 'gui'", specifier = ">=6.0" },
-    { name = "pyyaml", marker = "extra == 'tune'", specifier = ">=6.0" },
-    { name = "tqdm", specifier = ">=4.66" },
-]
-provides-extras = ["tune", "viz", "gui"]

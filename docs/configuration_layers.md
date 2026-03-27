@@ -27,7 +27,7 @@ The canonical YAML groups options under:
 | `modules` | `target`, `camera_model`, `solver`, `eeprom_layout` |
 | `paths` | `image_input`, `images_dir` (optional), `target_config` |
 | `target_geometry` | `rows`, `cols`, `square_size` |
-| `solver` | Ceres bounds, robust loss, outlier rejection |
+| `solver` | Ceres bounds, robust loss, per-point outlier pass, optional whole-frame outlier rejection ([`frame_outlier_rejection.md`](frame_outlier_rejection.md)) |
 | `pipeline` | logging, `debug`, detection timeout, parallelism, frame cache, optional `frame_quality`, optional `checkerboard` |
 
 **Legacy:** flat keys at the YAML root (no nested maps) still work for older scripts.
@@ -47,7 +47,7 @@ Loaded from OpenCV YAML/JSON via `--config`, then optionally overridden by comma
 - **Module ids:** `target`, `camera_model`, `solver`, `eeprom_layout`
 - **Paths:** `images_dir`, optional `target_config`
 - **Target grid:** `rows`, `cols`, `square_size_meters`, etc.
-- **Solver:** `SolverOptions` (iterations, focal bounds, Ceres knobs, robust loss, outliers)
+- **Solver:** `SolverOptions` (iterations, focal bounds, Ceres knobs, robust loss, per-point outliers, optional whole-frame outlier rejection — see [`frame_outlier_rejection.md`](frame_outlier_rejection.md); optional marginal intrinsic uncertainty via `compute_intrinsic_covariance` — see [README](../README.md) *Intrinsic uncertainty* subsection)
 - **Pipeline:** `PipelineSettings` — detection timeouts, parallelism, frame-quality gates, CLAHE, checkerboard geometry thresholds after detection
 
 The application validates the merged config with `validateCalibrationRunConfig()` (focal bounds, positive detection timeout, CLAHE parameters, non-negative `detect_workers`).

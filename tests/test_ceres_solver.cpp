@@ -57,6 +57,13 @@ int main() {
     problem.observations.frames.push_back(frame);
     const auto doeSolved = solver.solve(problem, adapter, options);
     assert(doeSolved.solverSummary.find("Insufficient observations") == std::string::npos);
+    assert(!doeSolved.intrinsicUncertainty.valid);
+
+    SolverOptions withCov = options;
+    withCov.computeIntrinsicCovariance = true;
+    const auto doeWithCov = solver.solve(problem, adapter, withCov);
+    assert(doeWithCov.intrinsicUncertainty.valid ||
+           !doeWithCov.intrinsicUncertainty.failureReason.empty());
 
     return 0;
 }

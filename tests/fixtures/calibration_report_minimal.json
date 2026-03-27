@@ -1,0 +1,74 @@
+{
+  "application": {
+    "version": "0.1.0",
+    "gitCommit": ""
+  },
+  "wallClock": {
+    "startUtc": "2026-01-01T00:00:00.000Z",
+    "endUtc": "2026-01-01T00:00:01.000Z",
+    "elapsedMs": 1000
+  },
+  "input": {
+    "description": "fixture",
+    "frameCount": 1,
+    "imageWidth": 640,
+    "imageHeight": 480,
+    "imageSizeMixed": false
+  },
+  "detection": {
+    "valid": true,
+    "score": 1.0,
+    "reason": "ok",
+    "capturePolicy": "multi_frame",
+    "recommendedMinFrames": 1
+  },
+  "converged": true,
+  "solverSummary": "fixture",
+  "solverOptions": {
+    "maxIterations": 100,
+    "useRobustLoss": false,
+    "robustLossScale": 1.0,
+    "enableOutlierRejection": false,
+    "outlierPercentile": 0.9,
+    "outlierThresholdFloorPx": 0.0,
+    "fixIntrinsicsAndDistortion": false
+  },
+  "quality": {
+    "rmsReprojectionError": 0.1,
+    "maxReprojectionError": 0.2
+  },
+  "intrinsicModelId": "pinhole",
+  "principalPointOffsetFromCenterPx": {
+    "x": 0.0,
+    "y": 0.0
+  },
+  "intrinsics": {
+    "fx": 500.0,
+    "fy": 500.0,
+    "cx": 320.0,
+    "cy": 240.0,
+    "skew": 0.0,
+    "fxOverFy": 1.0,
+    "effectiveFocalLengthPx": 500.0
+  },
+  "forwardDistortion": [],
+  "backwardUndistortion": [],
+  "frameDiagnostics": [
+    {
+      "frameId": "frame_000.png",
+      "pointCount": 10,
+      "rmsReprojectionError": 0.1,
+      "maxReprojectionError": 0.2,
+      "rotationAngleDeg": 0.0,
+      "translationNorm": 0.0,
+      "angleAxis": [0.0, 0.0, 0.0],
+      "translation": [0.0, 0.0, 1.0]
+    }
+  ],
+  "stageTimingsMs": {
+    "detect": 1.0
+  },
+  "outputs": {
+    "eepromBytesWritten": 0
+  }
+}

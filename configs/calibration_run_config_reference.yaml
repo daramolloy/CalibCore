@@ -50,8 +50,12 @@
 # Schema version for forward-compatible loaders (currently informational).
 config_version: 1
 
-# Run mode: "single" = one camera model solve; "compare-all" = evaluate every
-# registered camera model and pick best (see application help / architecture docs).
+# Run mode:
+#   "single" — joint intrinsics + distortion + poses.
+#   "compare-all" — evaluate every registered camera model; pick best by MAE.
+#   "validate-intrinsics" — load intrinsics from paths.reference_calibration_json (a prior
+#     outputs/calibration_result.json), fix them in the solver, optimize poses only on new images
+#     (e.g. accelerated-life retest vs baseline calibration). EEPROM is not written.
 mode: single
 
 # ---------------------------------------------------------------------------
@@ -78,6 +82,9 @@ paths:
   images_dir: ""
   # Optional OpenCV YAML/JSON with extra geometry for the chosen target (see header).
   target_config: ""
+  # Prior CalibCore JSON report (outputs/calibration_result.json) for mode validate-intrinsics.
+  # intrinsicModelId and coefficient counts must match modules.camera_model.
+  reference_calibration_json: ""
 
 # ---------------------------------------------------------------------------
 # target_geometry — per-target-type geometry (nested maps; legacy flat keys still load)
@@ -107,7 +114,7 @@ target_geometry:
 # solver — bundle adjustment bounds + Ceres Solver::Options mirror
 # ---------------------------------------------------------------------------
 #
-# UCC applies these to intrinsics / distortion / poses. Distortion coefficients
+# CalibCore applies these to intrinsics / distortion / poses. Distortion coefficients
 # are clamped to [-max_abs_distortion, +max_abs_distortion] per coeff (special
 # case: radial_poly_cam may use a larger effective bound internally).
 #
@@ -135,6 +142,42 @@ solver:
   outlier_percentile: 0.9
   # Minimum pixel threshold when combining with percentile cut.
   outlier_threshold_floor_px: 2.5
+  # Optional: marginal std dev of intrinsics from Ceres covariance (see README).
+  compute_intrinsic_covariance: 0
+
+  # --- Whole-frame outlier rejection (Ceres; multi-frame planar targets, not DoE) ---
+  #
+  # Problem: one bad *view* (gross pose error, wrong board association, motion blur) can
+  # distort the joint bundle adjustment even when per-point robust loss and the
+  # per-point outlier pass above cannot remove it (every point in that frame can still
+  # look "consistent" with a wrong pose).
+  #
+  # Behavior: after BA + optional per-point outlier pass, the solver computes each
+  # frame's mean RMS reprojection error. It keeps frames with RMS <=
+  #   max( median(all frame RMS) × frame_outlier_rms_median_multiplier,
+  #        frame_outlier_min_absolute_rms_px )
+  # If any frames are dropped and at least frame_outlier_min_remaining_frames views remain,
+  # it re-runs BA with intrinsics warm-started from the last solution and extrinsics
+  # re-initialized. Outer rounds: up to frame_outlier_max_passes total BA passes
+  # (initial solve + at most frame_outlier_max_passes - 1 redos; see Types.hpp).
+  #
+  # DoE: ignored (single-frame). If fix_intrinsics_and_distortion is 1, intrinsics stay
+  # fixed; dropped frames still trigger a pose-only re-solve with warm intrinsics.
+  #
+  # 0 = off (default). Set to 1 when field datasets often include a single bad capture.
+  frame_outlier_rejection: 0
+  # Max BA passes (including the first solve). Increase only if you need multiple passes
+  # of drop-then-reoptimize (e.g. 3 allows two redos after the initial solve).
+  frame_outlier_max_passes: 2
+  # Frames with RMS above median × this factor are candidates for removal (if above floor).
+  frame_outlier_rms_median_multiplier: 5.0
+  # Absolute floor in pixels (combined with median rule). Raises threshold when the median is tiny.
+  frame_outlier_min_absolute_rms_px: 2.5
+  # Never drop below this many frames (also subject to solver minimum frame count).
+  frame_outlier_min_remaining_frames: 6
+
+  # 1 = keep intrinsics + forward distortion fixed; pose-only BA (on for validate-intrinsics).
+  fix_intrinsics_and_distortion: 0
 
   # --- Ceres: linear solver & Schur structure ---
   # Dense/sparse Schur complement strategy for BA-style problems.
@@ -294,6 +337,6 @@ pipeline:
 # Same names as nested keys but without sections: images_dir, image_input,
 # target_config, target, camera_model, solver, eeprom_layout, rows, cols,
 # square_size, max_iterations, detection_timeout_ms, detect_workers,
-# pipeline.* equivalents, robust_loss, outlier_*, ceres_* (all Ceres fields),
+# pipeline.* equivalents, robust_loss, outlier_*, frame_outlier_*, ceres_* (all Ceres fields),
 # debug, parallel_detections, cache_decoded_frames, etc.
 # Nested maps override these when both exist.

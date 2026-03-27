@@ -11,12 +11,14 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <sstream>
 #include <string>
 #include <vector>
 
 #include <ceres/ceres.h>
+#include <ceres/covariance.h>
 #include <ceres/dynamic_numeric_diff_cost_function.h>
 
 #include <opencv2/calib3d.hpp>
@@ -123,6 +125,19 @@ double percentile(std::vector<double> values, double p) {
     std::nth_element(values.begin(), values.begin() + static_cast<std::ptrdiff_t>(idx),
                      values.end());
     return values[idx];
+}
+
+/** Median of @p values (sorting copy). */
+double medianOf(std::vector<double> values) {
+    if (values.empty()) {
+        return 0.0;
+    }
+    std::sort(values.begin(), values.end());
+    const std::size_t n = values.size();
+    if (n % 2U == 1U) {
+        return values[n / 2];
+    }
+    return 0.5 * (values[n / 2 - 1] + values[n / 2]);
 }
 
 /** Rough per-frame translation from 2D–3D extent ratio (initial guess for Ceres extrinsics). */
@@ -369,6 +384,63 @@ void refineDoEInitialization(std::vector<FrameData> &frames,
     }
 }
 
+/**
+ * Marginal covariance of intrinsic (+ optional forward distortion) blocks after the last Ceres
+ * solve. Uses Ceres' Gauss–Newton covariance approximation; see README for interpretation.
+ */
+void tryComputeIntrinsicUncertainty(ceres::Problem &problem, std::array<double, 5> &intrinsics,
+                                    std::vector<double> &forwardDistortion,
+                                    calib::core::IntrinsicUncertaintyDiagnostics &out) {
+    out = {};
+    ceres::Covariance::Options cov_options;
+    ceres::Covariance covariance(cov_options);
+    std::vector<std::pair<const double *, const double *>> blocks;
+    blocks.emplace_back(intrinsics.data(), intrinsics.data());
+    const std::size_t k = forwardDistortion.size();
+    if (k > 0U) {
+        blocks.emplace_back(forwardDistortion.data(), forwardDistortion.data());
+    }
+    if (!covariance.Compute(blocks, &problem)) {
+        out.failureReason =
+            "ceres::Covariance::Compute failed (singular or near-singular information; gauge "
+            "ambiguity)";
+        return;
+    }
+    double cov5[5 * 5];
+    covariance.GetCovarianceBlock(intrinsics.data(), intrinsics.data(), cov5);
+    auto rowStd = [&](int i) { return std::sqrt(std::max(0.0, cov5[i * 5 + i])); };
+    out.fxStdDev = rowStd(0);
+    out.fyStdDev = rowStd(1);
+    out.cxStdDev = rowStd(2);
+    out.cyStdDev = rowStd(3);
+    out.skewStdDev = rowStd(4);
+    double minSe = std::numeric_limits<double>::infinity();
+    double maxSe = 0.0;
+    for (int i = 0; i < 5; ++i) {
+        const double s = rowStd(i);
+        if (std::isfinite(s) && s > 0.0) {
+            minSe = std::min(minSe, s);
+        }
+        if (std::isfinite(s)) {
+            maxSe = std::max(maxSe, s);
+        }
+    }
+    if (std::isfinite(minSe) && minSe > 0.0 && maxSe > 0.0) {
+        out.intrinsicsStdDevSpreadRatio = maxSe / minSe;
+    }
+    out.forwardDistortionStdDev.clear();
+    out.forwardDistortionStdDev.reserve(k);
+    if (k > 0U) {
+        std::vector<double> covd(k * k);
+        covariance.GetCovarianceBlock(forwardDistortion.data(), forwardDistortion.data(),
+                                      covd.data());
+        for (std::size_t i = 0; i < k; ++i) {
+            out.forwardDistortionStdDev.push_back(std::sqrt(std::max(0.0, covd[i * k + i])));
+        }
+    }
+    out.valid = true;
+}
+
 } // namespace
 
 namespace calib::solvers {
@@ -424,7 +496,8 @@ core::CalibrationResult CeresSolver::solve(const core::CalibrationProblem &probl
 
     const bool isDoETarget = problem.observations.targetType == "doe";
     const double distCoeffBound = effectiveMaxAbsDistortionCoeff(projectionModel.modelId, options);
-    const std::size_t minFramesRequired = isDoETarget ? 1U : 2U;
+    const std::size_t minFramesRequired =
+        isDoETarget ? 1U : (options.fixIntrinsicsAndDistortion ? 1U : 2U);
     if (frames.size() < minFramesRequired || imageWidth <= 0 || imageHeight <= 0) {
         core::log(core::LogLevel::Warn, "solver.ceres: insufficient observations");
         result.converged = false;
@@ -432,161 +505,78 @@ core::CalibrationResult CeresSolver::solve(const core::CalibrationProblem &probl
         return result;
     }
 
-    std::array<double, 5> intrinsics{
-        result.parameters.intrinsics.fx,   result.parameters.intrinsics.fy,
-        result.parameters.intrinsics.cx,   result.parameters.intrinsics.cy,
-        result.parameters.intrinsics.skew,
-    };
-    intrinsics[0] = clampPositive(intrinsics[0], static_cast<double>(imageWidth));
-    intrinsics[1] = clampPositive(intrinsics[1], static_cast<double>(imageWidth));
-    const bool principalPointInvalid =
-        !std::isfinite(intrinsics[2]) || !std::isfinite(intrinsics[3]) || intrinsics[2] <= 0.0 ||
-        intrinsics[3] <= 0.0 || intrinsics[2] >= static_cast<double>(imageWidth) ||
-        intrinsics[3] >= static_cast<double>(imageHeight);
-    if (principalPointInvalid) {
-        intrinsics[2] = static_cast<double>(imageWidth) * 0.5;
-        intrinsics[3] = static_cast<double>(imageHeight) * 0.5;
-    }
-
-    const std::size_t ncoeffs = result.parameters.forwardDistortion.coefficients.size();
-    std::vector<double> forwardDistortion(ncoeffs, 0.0);
-    for (std::size_t i = 0;
-         i < std::min(ncoeffs, result.parameters.forwardDistortion.coefficients.size()); ++i) {
-        forwardDistortion[i] = result.parameters.forwardDistortion.coefficients[i];
-    }
-    if (isDoETarget && projectionModel.modelId == "radial_poly_cam") {
-        // Identity θ→ρ (a1=1, rest 0) matches mild GT; all-zero coeffs force ρ≡0 and a bad basin.
-        if (!forwardDistortion.empty()) {
-            forwardDistortion[0] = 1.0;
-            for (std::size_t i = 1; i < forwardDistortion.size(); ++i) {
-                forwardDistortion[i] = 0.0;
-            }
-        }
-    }
-
-    std::vector<std::array<double, 3>> angleAxes(frames.size(), {0.0, 0.0, 0.0});
-    if (isDoETarget) {
-        refineDoEInitialization(frames, angleAxes, intrinsics, options, imageWidth, imageHeight);
-    }
-    std::vector<std::array<double, 3>> translations{};
-    translations.reserve(frames.size());
-    for (const auto &frame : frames) {
-        translations.push_back(estimateTranslationInit(frame, intrinsics));
-    }
-
-    ceres::Problem ceresProblem{};
-    // Problem owns the loss function pointer after AddResidualBlock.
-    // DoE (single-frame, many co-linear rays): Huber loss often inflates RMS on near-Gaussian
-    // spot noise; use plain L2 unless the user explicitly needs robust down-weighting.
-    ceres::LossFunction *loss = nullptr;
-    if (!isDoETarget && options.useRobustLoss) {
-        loss = new ceres::HuberLoss(options.robustLossScale);
-    }
-
-    for (std::size_t fi = 0; fi < frames.size(); ++fi) {
-        const auto &frame = frames[fi];
-        for (std::size_t pi = 0; pi < frame.objectPoints.size(); ++pi) {
-            ceres::CostFunction *cost = DynamicReprojectionFunctor::Create(
-                projectionModel, result.parameters, forwardDistortion.size(),
-                frame.objectPoints[pi], frame.imagePoints[pi]);
-            std::vector<double *> parameterBlocks{};
-            parameterBlocks.reserve(forwardDistortion.empty() ? 3 : 4);
-            parameterBlocks.push_back(intrinsics.data());
-            if (!forwardDistortion.empty()) {
-                parameterBlocks.push_back(forwardDistortion.data());
-            }
-            parameterBlocks.push_back(angleAxes[fi].data());
-            parameterBlocks.push_back(translations[fi].data());
-            ceresProblem.AddResidualBlock(cost, loss, parameterBlocks);
-        }
-    }
-    core::log(core::LogLevel::Debug, "solver.ceres: stage=problem_built");
-
-    // Keep focal lengths and principal point in physical ranges.
-    ceresProblem.SetParameterLowerBound(intrinsics.data(), 0, std::max(1e-3, options.minFocal));
-    ceresProblem.SetParameterLowerBound(intrinsics.data(), 1, std::max(1e-3, options.minFocal));
-    ceresProblem.SetParameterUpperBound(intrinsics.data(), 0, options.maxFocal);
-    ceresProblem.SetParameterUpperBound(intrinsics.data(), 1, options.maxFocal);
-    ceresProblem.SetParameterLowerBound(intrinsics.data(), 2, 0.0);
-    ceresProblem.SetParameterUpperBound(intrinsics.data(), 2, static_cast<double>(imageWidth));
-    ceresProblem.SetParameterLowerBound(intrinsics.data(), 3, 0.0);
-    ceresProblem.SetParameterUpperBound(intrinsics.data(), 3, static_cast<double>(imageHeight));
-    ceresProblem.SetParameterLowerBound(intrinsics.data(), 4, -options.maxAbsSkew);
-    ceresProblem.SetParameterUpperBound(intrinsics.data(), 4, options.maxAbsSkew);
-    for (std::size_t di = 0; di < forwardDistortion.size(); ++di) {
-        ceresProblem.SetParameterLowerBound(forwardDistortion.data(), static_cast<int>(di),
-                                            -distCoeffBound);
-        ceresProblem.SetParameterUpperBound(forwardDistortion.data(), static_cast<int>(di),
-                                            distCoeffBound);
-    }
-    for (auto &translation : translations) {
-        if (isDoETarget) {
-            // DoE solve is rotation-only; keep translation fixed.
-            translation = {0.0, 0.0, 0.0};
-            ceresProblem.SetParameterBlockConstant(translation.data());
-        } else {
-            ceresProblem.SetParameterLowerBound(translation.data(), 2, 1e-3);
-        }
-    }
-
-    ceres::Solver::Options ceresOptions{};
-    wireCeresSolverOptions(options, ceresOptions);
     ceres::Solver::Summary summary{};
-    ceres::Solve(ceresOptions, &ceresProblem, &summary);
-    core::log(core::LogLevel::Debug, "solver.ceres: stage=optimize_done iters=" +
-                                         std::to_string(summary.iterations.size()) +
-                                         " final_cost=" + std::to_string(summary.final_cost));
+    int frameRound = 0;
+    while (true) {
+        if (frames.size() < minFramesRequired) {
+            core::log(core::LogLevel::Warn, "solver.ceres: insufficient frames after drop");
+            result.converged = false;
+            result.solverSummary = "Insufficient frames after frame outlier rejection";
+            return result;
+        }
 
-    if (options.enableOutlierRejection) {
-        std::vector<std::vector<std::size_t>> keptIndices(frames.size());
-        for (std::size_t fi = 0; fi < frames.size(); ++fi) {
-            std::vector<double> errs{};
-            errs.reserve(frames[fi].objectPoints.size());
-            for (std::size_t pi = 0; pi < frames[fi].objectPoints.size(); ++pi) {
-                const auto &op = frames[fi].objectPoints[pi];
-                double p[3] = {op.x, op.y, op.z};
-                double pCam[3] = {0.0, 0.0, 0.0};
-                ceres::AngleAxisRotatePoint(angleAxes[fi].data(), p, pCam);
-                pCam[0] += translations[fi][0];
-                pCam[1] += translations[fi][1];
-                pCam[2] += translations[fi][2];
-                core::ParameterBlock tmp = result.parameters;
-                tmp.intrinsics.fx = intrinsics[0];
-                tmp.intrinsics.fy = intrinsics[1];
-                tmp.intrinsics.cx = intrinsics[2];
-                tmp.intrinsics.cy = intrinsics[3];
-                tmp.intrinsics.skew = intrinsics[4];
-                tmp.forwardDistortion.coefficients.assign(forwardDistortion.begin(),
-                                                          forwardDistortion.end());
-                const auto projected = projectionModel.project({pCam[0], pCam[1], pCam[2]}, tmp);
-                const auto &obs = frames[fi].imagePoints[pi];
-                const double dx = projected.x - obs.x;
-                const double dy = projected.y - obs.y;
-                errs.push_back(std::sqrt(dx * dx + dy * dy));
-            }
-            const double pCut = percentile(errs, options.outlierPercentile);
-            const double threshold = std::max(options.outlierThresholdFloorPx, pCut);
-            for (std::size_t pi = 0; pi < errs.size(); ++pi) {
-                if (errs[pi] <= threshold) {
-                    keptIndices[fi].push_back(pi);
+        std::array<double, 5> intrinsics{
+            result.parameters.intrinsics.fx,   result.parameters.intrinsics.fy,
+            result.parameters.intrinsics.cx,   result.parameters.intrinsics.cy,
+            result.parameters.intrinsics.skew,
+        };
+        intrinsics[0] = clampPositive(intrinsics[0], static_cast<double>(imageWidth));
+        intrinsics[1] = clampPositive(intrinsics[1], static_cast<double>(imageWidth));
+        const bool principalPointInvalid = !std::isfinite(intrinsics[2]) ||
+                                           !std::isfinite(intrinsics[3]) || intrinsics[2] <= 0.0 ||
+                                           intrinsics[3] <= 0.0 ||
+                                           intrinsics[2] >= static_cast<double>(imageWidth) ||
+                                           intrinsics[3] >= static_cast<double>(imageHeight);
+        if (principalPointInvalid) {
+            intrinsics[2] = static_cast<double>(imageWidth) * 0.5;
+            intrinsics[3] = static_cast<double>(imageHeight) * 0.5;
+        }
+
+        const std::size_t ncoeffs = result.parameters.forwardDistortion.coefficients.size();
+        std::vector<double> forwardDistortion(ncoeffs, 0.0);
+        for (std::size_t i = 0;
+             i < std::min(ncoeffs, result.parameters.forwardDistortion.coefficients.size()); ++i) {
+            forwardDistortion[i] = result.parameters.forwardDistortion.coefficients[i];
+        }
+        if (isDoETarget && projectionModel.modelId == "radial_poly_cam") {
+            // Identity θ→ρ (a1=1, rest 0) matches mild GT; all-zero coeffs force ρ≡0 and a bad
+            // basin.
+            if (!forwardDistortion.empty()) {
+                forwardDistortion[0] = 1.0;
+                for (std::size_t i = 1; i < forwardDistortion.size(); ++i) {
+                    forwardDistortion[i] = 0.0;
                 }
             }
         }
 
-        ceres::Problem refinedProblem{};
-        ceres::LossFunction *refinedLoss = nullptr;
-        if (!isDoETarget && options.useRobustLoss) {
-            refinedLoss = new ceres::HuberLoss(options.robustLossScale);
+        std::vector<std::array<double, 3>> angleAxes(frames.size(), {0.0, 0.0, 0.0});
+        if (isDoETarget) {
+            refineDoEInitialization(frames, angleAxes, intrinsics, options, imageWidth,
+                                    imageHeight);
         }
+        std::vector<std::array<double, 3>> translations{};
+        translations.reserve(frames.size());
+        for (const auto &frame : frames) {
+            translations.push_back(estimateTranslationInit(frame, intrinsics));
+        }
+
+        ceres::Problem ceresProblem{};
+        ceres::Problem refinedProblem{};
         std::size_t refinedResidualCount = 0;
+        // Problem owns the loss function pointer after AddResidualBlock.
+        // DoE (single-frame, many co-linear rays): Huber loss often inflates RMS on near-Gaussian
+        // spot noise; use plain L2 unless the user explicitly needs robust down-weighting.
+        ceres::LossFunction *loss = nullptr;
+        if (!isDoETarget && options.useRobustLoss) {
+            loss = new ceres::HuberLoss(options.robustLossScale);
+        }
+
         for (std::size_t fi = 0; fi < frames.size(); ++fi) {
-            if (keptIndices[fi].size() < 6) {
-                continue;
-            }
-            for (const auto pi : keptIndices[fi]) {
+            const auto &frame = frames[fi];
+            for (std::size_t pi = 0; pi < frame.objectPoints.size(); ++pi) {
                 ceres::CostFunction *cost = DynamicReprojectionFunctor::Create(
                     projectionModel, result.parameters, forwardDistortion.size(),
-                    frames[fi].objectPoints[pi], frames[fi].imagePoints[pi]);
+                    frame.objectPoints[pi], frame.imagePoints[pi]);
                 std::vector<double *> parameterBlocks{};
                 parameterBlocks.reserve(forwardDistortion.empty() ? 3 : 4);
                 parameterBlocks.push_back(intrinsics.data());
@@ -595,119 +585,316 @@ core::CalibrationResult CeresSolver::solve(const core::CalibrationProblem &probl
                 }
                 parameterBlocks.push_back(angleAxes[fi].data());
                 parameterBlocks.push_back(translations[fi].data());
-                refinedProblem.AddResidualBlock(cost, refinedLoss, parameterBlocks);
-                ++refinedResidualCount;
+                ceresProblem.AddResidualBlock(cost, loss, parameterBlocks);
             }
         }
-        if (refinedResidualCount > 0) {
-            if (refinedProblem.HasParameterBlock(intrinsics.data())) {
-                refinedProblem.SetParameterLowerBound(intrinsics.data(), 0,
-                                                      std::max(1e-3, options.minFocal));
-                refinedProblem.SetParameterLowerBound(intrinsics.data(), 1,
-                                                      std::max(1e-3, options.minFocal));
-                refinedProblem.SetParameterUpperBound(intrinsics.data(), 0, options.maxFocal);
-                refinedProblem.SetParameterUpperBound(intrinsics.data(), 1, options.maxFocal);
-                refinedProblem.SetParameterLowerBound(intrinsics.data(), 4, -options.maxAbsSkew);
-                refinedProblem.SetParameterUpperBound(intrinsics.data(), 4, options.maxAbsSkew);
+        core::log(core::LogLevel::Debug, "solver.ceres: stage=problem_built");
+
+        // Keep focal lengths and principal point in physical ranges.
+        ceresProblem.SetParameterLowerBound(intrinsics.data(), 0, std::max(1e-3, options.minFocal));
+        ceresProblem.SetParameterLowerBound(intrinsics.data(), 1, std::max(1e-3, options.minFocal));
+        ceresProblem.SetParameterUpperBound(intrinsics.data(), 0, options.maxFocal);
+        ceresProblem.SetParameterUpperBound(intrinsics.data(), 1, options.maxFocal);
+        ceresProblem.SetParameterLowerBound(intrinsics.data(), 2, 0.0);
+        ceresProblem.SetParameterUpperBound(intrinsics.data(), 2, static_cast<double>(imageWidth));
+        ceresProblem.SetParameterLowerBound(intrinsics.data(), 3, 0.0);
+        ceresProblem.SetParameterUpperBound(intrinsics.data(), 3, static_cast<double>(imageHeight));
+        ceresProblem.SetParameterLowerBound(intrinsics.data(), 4, -options.maxAbsSkew);
+        ceresProblem.SetParameterUpperBound(intrinsics.data(), 4, options.maxAbsSkew);
+        for (std::size_t di = 0; di < forwardDistortion.size(); ++di) {
+            ceresProblem.SetParameterLowerBound(forwardDistortion.data(), static_cast<int>(di),
+                                                -distCoeffBound);
+            ceresProblem.SetParameterUpperBound(forwardDistortion.data(), static_cast<int>(di),
+                                                distCoeffBound);
+        }
+        for (auto &translation : translations) {
+            if (isDoETarget) {
+                // DoE solve is rotation-only; keep translation fixed.
+                translation = {0.0, 0.0, 0.0};
+                ceresProblem.SetParameterBlockConstant(translation.data());
+            } else {
+                ceresProblem.SetParameterLowerBound(translation.data(), 2, 1e-3);
             }
-            if (refinedProblem.HasParameterBlock(forwardDistortion.data())) {
-                for (std::size_t di = 0; di < forwardDistortion.size(); ++di) {
-                    refinedProblem.SetParameterLowerBound(forwardDistortion.data(),
-                                                          static_cast<int>(di), -distCoeffBound);
-                    refinedProblem.SetParameterUpperBound(forwardDistortion.data(),
-                                                          static_cast<int>(di), distCoeffBound);
+        }
+        if (options.fixIntrinsicsAndDistortion) {
+            ceresProblem.SetParameterBlockConstant(intrinsics.data());
+            if (!forwardDistortion.empty()) {
+                ceresProblem.SetParameterBlockConstant(forwardDistortion.data());
+            }
+            core::log(core::LogLevel::Debug,
+                      "solver.ceres: intrinsics and forward distortion fixed");
+        }
+
+        ceres::Solver::Options ceresOptions{};
+        wireCeresSolverOptions(options, ceresOptions);
+        ceres::Solve(ceresOptions, &ceresProblem, &summary);
+        core::log(core::LogLevel::Debug, "solver.ceres: stage=optimize_done iters=" +
+                                             std::to_string(summary.iterations.size()) +
+                                             " final_cost=" + std::to_string(summary.final_cost));
+
+        if (options.enableOutlierRejection) {
+            refinedResidualCount = 0;
+            std::vector<std::vector<std::size_t>> keptIndices(frames.size());
+            for (std::size_t fi = 0; fi < frames.size(); ++fi) {
+                std::vector<double> errs{};
+                errs.reserve(frames[fi].objectPoints.size());
+                for (std::size_t pi = 0; pi < frames[fi].objectPoints.size(); ++pi) {
+                    const auto &op = frames[fi].objectPoints[pi];
+                    double p[3] = {op.x, op.y, op.z};
+                    double pCam[3] = {0.0, 0.0, 0.0};
+                    ceres::AngleAxisRotatePoint(angleAxes[fi].data(), p, pCam);
+                    pCam[0] += translations[fi][0];
+                    pCam[1] += translations[fi][1];
+                    pCam[2] += translations[fi][2];
+                    core::ParameterBlock tmp = result.parameters;
+                    tmp.intrinsics.fx = intrinsics[0];
+                    tmp.intrinsics.fy = intrinsics[1];
+                    tmp.intrinsics.cx = intrinsics[2];
+                    tmp.intrinsics.cy = intrinsics[3];
+                    tmp.intrinsics.skew = intrinsics[4];
+                    tmp.forwardDistortion.coefficients.assign(forwardDistortion.begin(),
+                                                              forwardDistortion.end());
+                    const auto projected =
+                        projectionModel.project({pCam[0], pCam[1], pCam[2]}, tmp);
+                    const auto &obs = frames[fi].imagePoints[pi];
+                    const double dx = projected.x - obs.x;
+                    const double dy = projected.y - obs.y;
+                    errs.push_back(std::sqrt(dx * dx + dy * dy));
                 }
-            }
-            for (auto &translation : translations) {
-                if (refinedProblem.HasParameterBlock(translation.data())) {
-                    if (isDoETarget) {
-                        refinedProblem.SetParameterBlockConstant(translation.data());
-                    } else {
-                        refinedProblem.SetParameterLowerBound(translation.data(), 2, 1e-3);
+                const double pCut = percentile(errs, options.outlierPercentile);
+                const double threshold = std::max(options.outlierThresholdFloorPx, pCut);
+                for (std::size_t pi = 0; pi < errs.size(); ++pi) {
+                    if (errs[pi] <= threshold) {
+                        keptIndices[fi].push_back(pi);
                     }
                 }
             }
-            ceres::Solve(ceresOptions, &refinedProblem, &summary);
-            core::log(core::LogLevel::Debug, "solver.ceres: stage=outlier_refine_done");
-        } else {
-            core::log(core::LogLevel::Debug, "solver.ceres: stage=outlier_refine_skipped");
+
+            ceres::LossFunction *refinedLoss = nullptr;
+            if (!isDoETarget && options.useRobustLoss) {
+                refinedLoss = new ceres::HuberLoss(options.robustLossScale);
+            }
+            for (std::size_t fi = 0; fi < frames.size(); ++fi) {
+                if (keptIndices[fi].size() < 6) {
+                    continue;
+                }
+                for (const auto pi : keptIndices[fi]) {
+                    ceres::CostFunction *cost = DynamicReprojectionFunctor::Create(
+                        projectionModel, result.parameters, forwardDistortion.size(),
+                        frames[fi].objectPoints[pi], frames[fi].imagePoints[pi]);
+                    std::vector<double *> parameterBlocks{};
+                    parameterBlocks.reserve(forwardDistortion.empty() ? 3 : 4);
+                    parameterBlocks.push_back(intrinsics.data());
+                    if (!forwardDistortion.empty()) {
+                        parameterBlocks.push_back(forwardDistortion.data());
+                    }
+                    parameterBlocks.push_back(angleAxes[fi].data());
+                    parameterBlocks.push_back(translations[fi].data());
+                    refinedProblem.AddResidualBlock(cost, refinedLoss, parameterBlocks);
+                    ++refinedResidualCount;
+                }
+            }
+            if (refinedResidualCount > 0) {
+                if (refinedProblem.HasParameterBlock(intrinsics.data())) {
+                    refinedProblem.SetParameterLowerBound(intrinsics.data(), 0,
+                                                          std::max(1e-3, options.minFocal));
+                    refinedProblem.SetParameterLowerBound(intrinsics.data(), 1,
+                                                          std::max(1e-3, options.minFocal));
+                    refinedProblem.SetParameterUpperBound(intrinsics.data(), 0, options.maxFocal);
+                    refinedProblem.SetParameterUpperBound(intrinsics.data(), 1, options.maxFocal);
+                    refinedProblem.SetParameterLowerBound(intrinsics.data(), 4,
+                                                          -options.maxAbsSkew);
+                    refinedProblem.SetParameterUpperBound(intrinsics.data(), 4, options.maxAbsSkew);
+                }
+                if (refinedProblem.HasParameterBlock(forwardDistortion.data())) {
+                    for (std::size_t di = 0; di < forwardDistortion.size(); ++di) {
+                        refinedProblem.SetParameterLowerBound(
+                            forwardDistortion.data(), static_cast<int>(di), -distCoeffBound);
+                        refinedProblem.SetParameterUpperBound(forwardDistortion.data(),
+                                                              static_cast<int>(di), distCoeffBound);
+                    }
+                }
+                for (auto &translation : translations) {
+                    if (refinedProblem.HasParameterBlock(translation.data())) {
+                        if (isDoETarget) {
+                            refinedProblem.SetParameterBlockConstant(translation.data());
+                        } else {
+                            refinedProblem.SetParameterLowerBound(translation.data(), 2, 1e-3);
+                        }
+                    }
+                }
+                if (options.fixIntrinsicsAndDistortion) {
+                    if (refinedProblem.HasParameterBlock(intrinsics.data())) {
+                        refinedProblem.SetParameterBlockConstant(intrinsics.data());
+                    }
+                    if (!forwardDistortion.empty() &&
+                        refinedProblem.HasParameterBlock(forwardDistortion.data())) {
+                        refinedProblem.SetParameterBlockConstant(forwardDistortion.data());
+                    }
+                }
+                ceres::Solve(ceresOptions, &refinedProblem, &summary);
+                core::log(core::LogLevel::Debug, "solver.ceres: stage=outlier_refine_done");
+            } else {
+                core::log(core::LogLevel::Debug, "solver.ceres: stage=outlier_refine_skipped");
+            }
         }
-    }
 
-    result.parameters.intrinsics.fx = intrinsics[0];
-    result.parameters.intrinsics.fy = intrinsics[1];
-    result.parameters.intrinsics.cx = intrinsics[2];
-    result.parameters.intrinsics.cy = intrinsics[3];
-    result.parameters.intrinsics.skew = intrinsics[4];
-    if (result.parameters.forwardDistortion.name.empty() ||
-        result.parameters.forwardDistortion.name == "none") {
-        result.parameters.forwardDistortion.name = "custom";
-    }
-    result.parameters.forwardDistortion.coefficients.assign(forwardDistortion.begin(),
-                                                            forwardDistortion.end());
-    if (result.parameters.backwardUndistortion.coefficients.size() ==
-        result.parameters.forwardDistortion.coefficients.size()) {
-        result.parameters.backwardUndistortion.coefficients =
-            result.parameters.forwardDistortion.coefficients;
-    }
-
-    double sumSq = 0.0;
-    double maxErr = 0.0;
-    std::size_t count = 0;
-    result.frameDiagnostics.clear();
-    result.frameDiagnostics.reserve(frames.size());
-    for (std::size_t fi = 0; fi < frames.size(); ++fi) {
-        double frameSumSq = 0.0;
-        double frameMaxErr = 0.0;
-        std::size_t frameCount = 0;
-        for (std::size_t pi = 0; pi < frames[fi].objectPoints.size(); ++pi) {
-            const auto &op = frames[fi].objectPoints[pi];
-            double p[3] = {op.x, op.y, op.z};
-            double pCam[3] = {0.0, 0.0, 0.0};
-            ceres::AngleAxisRotatePoint(angleAxes[fi].data(), p, pCam);
-            pCam[0] += translations[fi][0];
-            pCam[1] += translations[fi][1];
-            pCam[2] += translations[fi][2];
-            const auto projected =
-                projectionModel.project({pCam[0], pCam[1], pCam[2]}, result.parameters);
-            const auto &obs = frames[fi].imagePoints[pi];
-            const double dx = projected.x - obs.x;
-            const double dy = projected.y - obs.y;
-            const double err = std::sqrt(dx * dx + dy * dy);
-            sumSq += dx * dx + dy * dy;
-            maxErr = std::max(maxErr, err);
-            frameSumSq += dx * dx + dy * dy;
-            frameMaxErr = std::max(frameMaxErr, err);
-            ++frameCount;
-            ++count;
+        if (options.computeIntrinsicCovariance) {
+            if (options.fixIntrinsicsAndDistortion) {
+                result.intrinsicUncertainty.valid = false;
+                result.intrinsicUncertainty.failureReason =
+                    "compute_intrinsic_covariance skipped when intrinsics are fixed (pose-only "
+                    "solve)";
+            } else {
+                ceres::Problem *covProblem = &ceresProblem;
+                if (options.enableOutlierRejection && refinedResidualCount > 0) {
+                    covProblem = &refinedProblem;
+                }
+                tryComputeIntrinsicUncertainty(*covProblem, intrinsics, forwardDistortion,
+                                               result.intrinsicUncertainty);
+            }
         }
-        core::FrameDiagnostics fd{};
-        fd.frameId = frames[fi].frameId;
-        fd.pointCount = frameCount;
-        fd.rmsReprojectionError =
-            frameCount > 0 ? std::sqrt(frameSumSq / static_cast<double>(frameCount)) : 0.0;
-        fd.maxReprojectionError = frameMaxErr;
-        fd.angleAxis = {.x = angleAxes[fi][0], .y = angleAxes[fi][1], .z = angleAxes[fi][2]};
-        fd.translation = {
-            .x = translations[fi][0], .y = translations[fi][1], .z = translations[fi][2]};
-        result.frameDiagnostics.push_back(fd);
+
+        result.parameters.intrinsics.fx = intrinsics[0];
+        result.parameters.intrinsics.fy = intrinsics[1];
+        result.parameters.intrinsics.cx = intrinsics[2];
+        result.parameters.intrinsics.cy = intrinsics[3];
+        result.parameters.intrinsics.skew = intrinsics[4];
+        if (result.parameters.forwardDistortion.name.empty() ||
+            result.parameters.forwardDistortion.name == "none") {
+            result.parameters.forwardDistortion.name = "custom";
+        }
+        result.parameters.forwardDistortion.coefficients.assign(forwardDistortion.begin(),
+                                                                forwardDistortion.end());
+        if (result.parameters.backwardUndistortion.coefficients.size() ==
+            result.parameters.forwardDistortion.coefficients.size()) {
+            result.parameters.backwardUndistortion.coefficients =
+                result.parameters.forwardDistortion.coefficients;
+        }
+
+        {
+            const bool canAttemptFrameDrop = options.enableFrameOutlierRejection && !isDoETarget &&
+                                             options.frameOutlierRmsMedianMultiplier > 0.0 &&
+                                             frameRound + 1 < options.frameOutlierMaxPasses;
+            if (canAttemptFrameDrop) {
+                std::vector<double> frameRms;
+                frameRms.reserve(frames.size());
+                for (std::size_t fi = 0; fi < frames.size(); ++fi) {
+                    double frameSumSq = 0.0;
+                    std::size_t nPt = 0;
+                    for (std::size_t pi = 0; pi < frames[fi].objectPoints.size(); ++pi) {
+                        const auto &op = frames[fi].objectPoints[pi];
+                        double p[3] = {op.x, op.y, op.z};
+                        double pCam[3] = {0.0, 0.0, 0.0};
+                        ceres::AngleAxisRotatePoint(angleAxes[fi].data(), p, pCam);
+                        pCam[0] += translations[fi][0];
+                        pCam[1] += translations[fi][1];
+                        pCam[2] += translations[fi][2];
+                        core::ParameterBlock tmp = result.parameters;
+                        tmp.intrinsics.fx = intrinsics[0];
+                        tmp.intrinsics.fy = intrinsics[1];
+                        tmp.intrinsics.cx = intrinsics[2];
+                        tmp.intrinsics.cy = intrinsics[3];
+                        tmp.intrinsics.skew = intrinsics[4];
+                        tmp.forwardDistortion.coefficients.assign(forwardDistortion.begin(),
+                                                                  forwardDistortion.end());
+                        const auto projected =
+                            projectionModel.project({pCam[0], pCam[1], pCam[2]}, tmp);
+                        const auto &obs = frames[fi].imagePoints[pi];
+                        const double dx = projected.x - obs.x;
+                        const double dy = projected.y - obs.y;
+                        frameSumSq += dx * dx + dy * dy;
+                        ++nPt;
+                    }
+                    frameRms.push_back(nPt > 0 ? std::sqrt(frameSumSq / static_cast<double>(nPt))
+                                               : 0.0);
+                }
+                const double med = medianOf(frameRms);
+                double threshold = med * options.frameOutlierRmsMedianMultiplier;
+                if (options.frameOutlierMinAbsoluteRmsPx > 0.0) {
+                    threshold = std::max(threshold, options.frameOutlierMinAbsoluteRmsPx);
+                }
+                std::vector<FrameData> nextFrames;
+                nextFrames.reserve(frames.size());
+                for (std::size_t fi = 0; fi < frames.size(); ++fi) {
+                    if (frameRms[fi] <= threshold) {
+                        nextFrames.push_back(frames[fi]);
+                    } else {
+                        core::log(core::LogLevel::Warn,
+                                  "solver.ceres: frame_outlier_drop id=" + frames[fi].frameId +
+                                      " frame_rms=" + std::to_string(frameRms[fi]) +
+                                      " threshold=" + std::to_string(threshold) +
+                                      " median_frame_rms=" + std::to_string(med));
+                    }
+                }
+                const std::size_t minRem =
+                    std::max(minFramesRequired, options.frameOutlierMinRemainingFrames);
+                if (nextFrames.size() >= minRem && nextFrames.size() < frames.size()) {
+                    frames = std::move(nextFrames);
+                    ++frameRound;
+                    continue;
+                }
+            }
+        }
+
+        double sumSq = 0.0;
+        double maxErr = 0.0;
+        std::size_t count = 0;
+        result.frameDiagnostics.clear();
+        result.frameDiagnostics.reserve(frames.size());
+        for (std::size_t fi = 0; fi < frames.size(); ++fi) {
+            double frameSumSq = 0.0;
+            double frameMaxErr = 0.0;
+            std::size_t frameCount = 0;
+            for (std::size_t pi = 0; pi < frames[fi].objectPoints.size(); ++pi) {
+                const auto &op = frames[fi].objectPoints[pi];
+                double p[3] = {op.x, op.y, op.z};
+                double pCam[3] = {0.0, 0.0, 0.0};
+                ceres::AngleAxisRotatePoint(angleAxes[fi].data(), p, pCam);
+                pCam[0] += translations[fi][0];
+                pCam[1] += translations[fi][1];
+                pCam[2] += translations[fi][2];
+                const auto projected =
+                    projectionModel.project({pCam[0], pCam[1], pCam[2]}, result.parameters);
+                const auto &obs = frames[fi].imagePoints[pi];
+                const double dx = projected.x - obs.x;
+                const double dy = projected.y - obs.y;
+                const double err = std::sqrt(dx * dx + dy * dy);
+                sumSq += dx * dx + dy * dy;
+                maxErr = std::max(maxErr, err);
+                frameSumSq += dx * dx + dy * dy;
+                frameMaxErr = std::max(frameMaxErr, err);
+                ++frameCount;
+                ++count;
+            }
+            core::FrameDiagnostics fd{};
+            fd.frameId = frames[fi].frameId;
+            fd.pointCount = frameCount;
+            fd.rmsReprojectionError =
+                frameCount > 0 ? std::sqrt(frameSumSq / static_cast<double>(frameCount)) : 0.0;
+            fd.maxReprojectionError = frameMaxErr;
+            fd.angleAxis = {.x = angleAxes[fi][0], .y = angleAxes[fi][1], .z = angleAxes[fi][2]};
+            fd.translation = {
+                .x = translations[fi][0], .y = translations[fi][1], .z = translations[fi][2]};
+            result.frameDiagnostics.push_back(fd);
+        }
+
+        result.quality.rmsReprojectionError =
+            count > 0 ? std::sqrt(sumSq / static_cast<double>(count)) : 0.0;
+        result.quality.maxReprojectionError = maxErr;
+        result.converged = summary.termination_type != ceres::FAILURE;
+
+        std::ostringstream ss{};
+        ss << "Custom Ceres solve, final cost=" << summary.final_cost
+           << ", iterations=" << summary.iterations.size() << ", frames=" << frames.size();
+        result.solverSummary = ss.str();
+        core::log(core::LogLevel::Debug,
+                  "solver.ceres: stage=finalize rms=" +
+                      std::to_string(result.quality.rmsReprojectionError) +
+                      " max=" + std::to_string(result.quality.maxReprojectionError) +
+                      " converged=" + std::string(result.converged ? "true" : "false"));
+        return result;
     }
-
-    result.quality.rmsReprojectionError =
-        count > 0 ? std::sqrt(sumSq / static_cast<double>(count)) : 0.0;
-    result.quality.maxReprojectionError = maxErr;
-    result.converged = summary.termination_type != ceres::FAILURE;
-
-    std::ostringstream ss{};
-    ss << "Custom Ceres solve, final cost=" << summary.final_cost
-       << ", iterations=" << summary.iterations.size() << ", frames=" << frames.size();
-    result.solverSummary = ss.str();
-    core::log(
-        core::LogLevel::Debug,
-        "solver.ceres: stage=finalize rms=" + std::to_string(result.quality.rmsReprojectionError) +
-            " max=" + std::to_string(result.quality.maxReprojectionError) +
-            " converged=" + std::string(result.converged ? "true" : "false"));
-    return result;
 }
 
 } // namespace calib::solvers

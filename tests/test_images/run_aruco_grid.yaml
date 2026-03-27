@@ -38,6 +38,7 @@ solver:
   outlier_rejection: 1
   outlier_percentile: 0.9
   outlier_threshold_floor_px: 2.5
+  # Optional whole-frame outlier rejection: docs/frame_outlier_rejection.md
 
 pipeline:
   log_level: info

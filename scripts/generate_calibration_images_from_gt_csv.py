@@ -29,9 +29,10 @@ import json
 import math
 import random
 import sys
+from collections.abc import Callable
 from contextlib import nullcontext
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any
 
 import numpy as np
 
@@ -70,7 +71,7 @@ def make_framing_planar_pose_sampler(
     width: int,
     height: int,
     board_diag_m: float,
-) -> Callable[[random.Random], Tuple[np.ndarray, np.ndarray]]:
+) -> Callable[[random.Random], tuple[np.ndarray, np.ndarray]]:
     """Sample board distance so the target is not a tiny patch for long-focal profiles.
 
     Uses a pinhole diagonal-size proxy: projected diagonal ~ f_eff * diag / tz. Chooses tz so
@@ -83,7 +84,7 @@ def make_framing_planar_pose_sampler(
     f_eff = max(float(fx), float(fy), 1.0)
     pix_short = float(max(min(width, height), 1))
 
-    def sample(rng: random.Random) -> Tuple[np.ndarray, np.ndarray]:
+    def sample(rng: random.Random) -> tuple[np.ndarray, np.ndarray]:
         # Slightly conservative fraction → a bit farther → fewer clipped corners.
         frac = rng.uniform(0.28, 0.48)
         z_nom = (f_eff * board_diag_m) / (frac * pix_short + 1e-9)
@@ -104,9 +105,7 @@ def make_framing_planar_pose_sampler(
         span = min(span, 0.28)
         tx = rng.uniform(-span, span)
         ty = rng.uniform(-span * 0.88, span * 0.88)
-        return _bs.rvec_from_euler(rx, ry, rz), np.array(
-            [[tx], [ty], [tz]], dtype=np.float64
-        )
+        return _bs.rvec_from_euler(rx, ry, rz), np.array([[tx], [ty], [tz]], dtype=np.float64)
 
     return sample
 
@@ -132,7 +131,7 @@ class _FallbackTqdm:
         self.n = 0
         self._postfix = ""
 
-    def __enter__(self) -> "_FallbackTqdm":
+    def __enter__(self) -> _FallbackTqdm:
         return self
 
     def __exit__(self, *args: Any) -> None:
@@ -151,9 +150,7 @@ class _FallbackTqdm:
         rem = bar_w - filled
         bar = "=" * filled + (">" if rem > 0 else "") + "." * max(rem - 1, 0)
         extra = f" {self._postfix}" if self._postfix else ""
-        self.file.write(
-            f"\r{self.desc} |{bar}| {self.n}/{self.total} ({pct:.0f}%){extra} "
-        )
+        self.file.write(f"\r{self.desc} |{bar}| {self.n}/{self.total} ({pct:.0f}%){extra} ")
         self.file.flush()
 
     def update(self, n: int = 1) -> None:
@@ -182,13 +179,13 @@ def _progress_bar(
     desc: str,
     unit: str,
     disable: bool,
-    tqdm_position: Optional[int] = None,
+    tqdm_position: int | None = None,
     leave: bool = True,
 ):
     if disable:
         return _FallbackTqdm(total=total, desc=desc, unit=unit, disable=True)
     if _HAVE_TQDM and _tqdm_bar is not None:
-        kw: Dict[str, Any] = {
+        kw: dict[str, Any] = {
             "total": total,
             "desc": desc,
             "unit": unit,
@@ -234,7 +231,7 @@ DOE_PERIOD_Y_UM = _gr.DOE_PERIOD_Y_UM
 _TARGET_SEED_SALT = {"checkerboard": 11, "circular": 29, "charuco": 47, "doe": 67}
 
 
-def _default_target_specs() -> Dict[str, TargetSpec]:
+def _default_target_specs() -> dict[str, TargetSpec]:
     return {
         "checkerboard": TargetSpec("checkerboard", pitch_m=0.025, rows=6, cols=9),
         "circular": TargetSpec("circular", pitch_m=0.02, rows=7, cols=7),
@@ -248,12 +245,12 @@ def _default_target_specs() -> Dict[str, TargetSpec]:
     }
 
 
-def _read_csv_rows(path: Path) -> List[Dict[str, str]]:
+def _read_csv_rows(path: Path) -> list[dict[str, str]]:
     with path.open(newline="", encoding="utf-8") as f:
         return list(csv.DictReader(f))
 
 
-def _row_to_camera_dict(row: Dict[str, str]) -> Dict[str, Any]:
+def _row_to_camera_dict(row: dict[str, str]) -> dict[str, Any]:
     def f(key: str) -> float:
         return float(row[key])
 
@@ -283,7 +280,7 @@ def _row_to_camera_dict(row: Dict[str, str]) -> Dict[str, Any]:
     }
 
 
-def _make_camera_from_row(row: Dict[str, str]) -> CalibCamera:
+def _make_camera_from_row(row: dict[str, str]) -> CalibCamera:
     d = _row_to_camera_dict(row)
     fwd = [
         d["radial_poly_forward_a1"],
@@ -309,8 +306,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument(
         "--gt-csv",
         type=Path,
-        default=_REPO_ROOT
-        / "tests/test_images/synthetic/radial_poly_gt_intrinsics_100.csv",
+        default=_REPO_ROOT / "tests/test_images/synthetic/radial_poly_gt_intrinsics_100.csv",
         help="Ground-truth intrinsics CSV (industry column names).",
     )
     p.add_argument(
@@ -344,9 +340,7 @@ def parse_args() -> argparse.Namespace:
         default="",
         help='Optional subset: "0,1,5" or ranges "0-9". Empty = all rows in CSV.',
     )
-    p.add_argument(
-        "--no-realism", action="store_true", help="Skip noise/vignetting on images."
-    )
+    p.add_argument("--no-realism", action="store_true", help="Skip noise/vignetting on images.")
     p.add_argument(
         "--charuco-marker-size",
         type=float,
@@ -362,7 +356,7 @@ def parse_args() -> argparse.Namespace:
     return p.parse_args()
 
 
-def _parse_indices(spec: str, max_index: int) -> Optional[List[int]]:
+def _parse_indices(spec: str, max_index: int) -> list[int] | None:
     if not spec.strip():
         return None
     out_set: set = set()
@@ -405,7 +399,7 @@ def main() -> None:
     max_idx = max(int(float(r["camera_index"])) for r in rows)
     idx_filter = _parse_indices(args.camera_indices, max_idx)
 
-    work_rows: List[Dict[str, str]] = []
+    work_rows: list[dict[str, str]] = []
     for row in rows:
         cam_idx = int(float(row["camera_index"]))
         if idx_filter is not None and cam_idx not in idx_filter:
@@ -423,14 +417,10 @@ def main() -> None:
     out_root = args.out.resolve()
     out_root.mkdir(parents=True, exist_ok=True)
 
-    manifest: Dict[str, Any] = {
+    manifest: dict[str, Any] = {
         "version": 2,
         "generator": "generate_calibration_images_from_gt_csv.py",
-        "gt_csv": (
-            str(gt_csv.relative_to(_REPO_ROOT))
-            if _REPO_ROOT in gt_csv.parents
-            else str(gt_csv)
-        ),
+        "gt_csv": (str(gt_csv.relative_to(_REPO_ROOT)) if _REPO_ROOT in gt_csv.parents else str(gt_csv)),
         "frames_per_target": args.frames_per_target,
         "frames_per_doe": args.frames_per_doe,
         "targets": want_targets,
@@ -449,8 +439,8 @@ def main() -> None:
     )
 
     # (cam_entry, camera, cam_dir, w, h, cam_idx) for cameras that built OK — DoE pass fills targets["doe"].
-    doe_jobs: List[Tuple[Dict[str, Any], CalibCamera, Path, int, int, int]] = []
-    manifest_cameras: List[Dict[str, Any]] = []
+    doe_jobs: list[tuple[dict[str, Any], CalibCamera, Path, int, int, int]] = []
+    manifest_cameras: list[dict[str, Any]] = []
 
     with pbar_cm as pbar:
         for row in work_rows:
@@ -472,9 +462,7 @@ def main() -> None:
                     print(msg, file=sys.stderr)
                 continue
 
-            (cam_dir / "camera_gt.json").write_text(
-                json.dumps(d, indent=2), encoding="utf-8"
-            )
+            (cam_dir / "camera_gt.json").write_text(json.dumps(d, indent=2), encoding="utf-8")
 
             doe_yaml = (
                 "%YAML:1.0\n"
@@ -487,7 +475,7 @@ def main() -> None:
             )
             (cam_dir / "doe_target_config.yaml").write_text(doe_yaml, encoding="utf-8")
 
-            cam_entry: Dict[str, Any] = {
+            cam_entry: dict[str, Any] = {
                 "camera_index": cam_idx,
                 "directory": cam_dir.name,
                 "image_width_pixels": w,
@@ -500,9 +488,7 @@ def main() -> None:
                 salt = _TARGET_SEED_SALT.get(tid, 83)
                 rng = random.Random(args.seed + cam_idx * 10_007 + salt)
                 diag_m = _planar_outer_diag_m(spec)
-                _bs.sample_pose = make_framing_planar_pose_sampler(
-                    camera.fx, camera.fy, w, h, diag_m
-                )
+                _bs.sample_pose = make_framing_planar_pose_sampler(camera.fx, camera.fy, w, h, diag_m)
                 sub = cam_dir / tid
                 n_frames = _frames_for_target(tid, args)
                 inner_ctx = (
@@ -544,9 +530,7 @@ def main() -> None:
                     if nested_frames_bar:
                         pbar.set_postfix_str(f"cam {cam_idx:03d} {tid}", refresh=False)
                     else:
-                        pbar.set_postfix_str(
-                            f"cam {cam_idx:03d} {tid} {n}/{n_frames}f", refresh=False
-                        )
+                        pbar.set_postfix_str(f"cam {cam_idx:03d} {tid} {n}/{n_frames}f", refresh=False)
                     pbar.update(1)
                 else:
                     print(
@@ -614,9 +598,7 @@ def main() -> None:
 
         manifest["cameras"] = manifest_cameras
 
-    (out_root / "manifest.json").write_text(
-        json.dumps(manifest, indent=2), encoding="utf-8"
-    )
+    (out_root / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     print(f"Done. Wrote {total} images under {out_root}")
     print(f"Manifest: {out_root / 'manifest.json'}")
 

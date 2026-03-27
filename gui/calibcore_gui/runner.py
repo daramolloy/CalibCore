@@ -14,9 +14,9 @@ class CalibrationProcess(QObject):
     started = Signal()
     finished = Signal(int, str)  # exit_code, workspace str
 
-    def __init__(self, ucc_exe: Path, parent: QObject | None = None) -> None:
+    def __init__(self, calibcore_exe: Path, parent: QObject | None = None) -> None:
         super().__init__(parent)
-        self._ucc = ucc_exe
+        self._calibcore_exe = calibcore_exe
         self._proc = QProcess(self)
         self._workspace: Path | None = None
 
@@ -44,16 +44,12 @@ class CalibrationProcess(QObject):
         self.log_line.emit(f"[gui] Process error: {msg}")
 
     def _on_stdout(self) -> None:
-        data = bytes(self._proc.readAllStandardOutput()).decode(
-            "utf-8", errors="replace"
-        )
+        data = bytes(self._proc.readAllStandardOutput()).decode("utf-8", errors="replace")
         for line in data.splitlines():
             self.log_line.emit(line)
 
     def _on_stderr(self) -> None:
-        data = bytes(self._proc.readAllStandardError()).decode(
-            "utf-8", errors="replace"
-        )
+        data = bytes(self._proc.readAllStandardError()).decode("utf-8", errors="replace")
         for line in data.splitlines():
             self.log_line.emit(line)
 
@@ -66,7 +62,7 @@ class CalibrationProcess(QObject):
             raise RuntimeError("Calibration already running")
         self._workspace = workspace
         self._proc.setWorkingDirectory(str(workspace))
-        program = str(self._ucc.resolve())
+        program = str(self._calibcore_exe.resolve())
         args = [
             "--config",
             str(config_yaml.resolve()),
@@ -76,9 +72,7 @@ class CalibrationProcess(QObject):
         self._proc.setProgram(program)
         self._proc.setArguments(args)
         self.log_line.emit(f"[gui] Command: {program}")
-        self.log_line.emit(
-            f"[gui] Args: --config {config_yaml.name} --image {image_path.name}"
-        )
+        self.log_line.emit(f"[gui] Args: --config {config_yaml.name} --image {image_path.name}")
         self.log_line.emit(f"[gui] Working directory: {workspace}")
         self._proc.start()
 

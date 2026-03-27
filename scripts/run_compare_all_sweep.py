@@ -20,7 +20,7 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -49,11 +49,11 @@ TARGET_APP_ARGS = {
 
 def _discover_runs(
     pack_root: Path,
-    want_targets: List[str],
-    camera_filter: Optional[List[int]],
-) -> List[Tuple[int, str, Path]]:
+    want_targets: list[str],
+    camera_filter: list[int] | None,
+) -> list[tuple[int, str, Path]]:
     """Return list of (camera_index, target_id, images_dir)."""
-    runs: List[Tuple[int, str, Path]] = []
+    runs: list[tuple[int, str, Path]] = []
     for cam_dir in sorted(pack_root.glob("camera_*")):
         if not cam_dir.is_dir():
             continue
@@ -74,7 +74,7 @@ def _discover_runs(
     return runs
 
 
-def _parse_result_json(path: Path) -> Dict[str, Any]:
+def _parse_result_json(path: Path) -> dict[str, Any]:
     if not path.is_file():
         return {}
     try:
@@ -85,7 +85,7 @@ def _parse_result_json(path: Path) -> Dict[str, Any]:
 
 def _parse_comparison_json(
     path: Path,
-) -> Tuple[int, int, Optional[str], Optional[float]]:
+) -> tuple[int, int, str | None, float | None]:
     """Returns (n_converged, n_total, best_model_id, best_rms)."""
     if not path.is_file():
         return 0, 0, None, None
@@ -110,11 +110,7 @@ def _classify_failure(
     has_comparison: bool,
     n_conv: int,
 ) -> str:
-    if (
-        "Detection quality failed" in summary
-        or "detection" in summary.lower()
-        and not has_comparison
-    ):
+    if "Detection quality failed" in summary or "detection" in summary.lower() and not has_comparison:
         return "detection"
     if not converged and n_conv == 0 and has_comparison:
         return "solve_all_models"
@@ -132,7 +128,7 @@ def _run_one(
     work_root: Path,
     detection_timeout_ms: int,
     max_iterations: int,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     extra, doe_yaml = TARGET_APP_ARGS[target_id]
     job_name = f"cam{cam_idx:03d}_{target_id}"
     work_dir = work_root / job_name
@@ -187,7 +183,7 @@ def _run_one(
             f"  detection_timeout_ms: {detection_timeout_ms}\n"
         )
     run_yaml.write_text(body, encoding="utf-8")
-    cmd: List[str] = [
+    cmd: list[str] = [
         str(calib_app),
         "--config",
         str(run_yaml.resolve()),
@@ -235,9 +231,9 @@ def _run_one(
     }
 
 
-def _write_summary(rows: List[Dict[str, Any]], path: Path) -> None:
+def _write_summary(rows: list[dict[str, Any]], path: Path) -> None:
     fails = [r for r in rows if not r["converged"] or r["exit_code"] != 0]
-    by_stage: Dict[str, List[Dict[str, Any]]] = {}
+    by_stage: dict[str, list[dict[str, Any]]] = {}
     for r in fails:
         by_stage.setdefault(r["failure_stage"], []).append(r)
 
@@ -256,25 +252,15 @@ def _write_summary(rows: List[Dict[str, Any]], path: Path) -> None:
             lines.append(f"### `{stage}` ({len(lst)} jobs)\n")
             lines.append("| Camera | Target | Exit | Summary (truncated) |")
             lines.append("|---:|---|---:|---|")
-            for r in sorted(lst, key=lambda x: (x["camera_index"], x["target_id"]))[
-                :80
-            ]:
-                summ = (
-                    (r["solver_summary"] or "")
-                    .replace("|", "\\|")
-                    .replace("\n", " ")[:120]
-                )
-                lines.append(
-                    f"| {r['camera_index']} | {r['target_id']} | {r['exit_code']} | {summ} |"
-                )
+            for r in sorted(lst, key=lambda x: (x["camera_index"], x["target_id"]))[:80]:
+                summ = (r["solver_summary"] or "").replace("|", "\\|").replace("\n", " ")[:120]
+                lines.append(f"| {r['camera_index']} | {r['target_id']} | {r['exit_code']} | {summ} |")
             if len(lst) > 80:
                 lines.append(f"| … | … | … | *{len(lst) - 80} more* |")
             lines.append("")
 
     lines.append("## Full result table\n")
-    lines.append(
-        "See `compare_all_results.csv` for all columns including `best_model_id`, RMS, and model counts.\n"
-    )
+    lines.append("See `compare_all_results.csv` for all columns including `best_model_id`, RMS, and model counts.\n")
 
     path.write_text("\n".join(lines), encoding="utf-8")
 
@@ -305,9 +291,7 @@ def main() -> None:
         default="",
         help='Optional "0,1,2" or "0-5". Empty = all cameras in pack.',
     )
-    ap.add_argument(
-        "--workers", type=int, default=2, help="Parallel jobs (subprocess)."
-    )
+    ap.add_argument("--workers", type=int, default=2, help="Parallel jobs (subprocess).")
     ap.add_argument(
         "--detection-timeout-ms",
         type=int,
@@ -330,7 +314,7 @@ def main() -> None:
         if t not in TARGET_APP_ARGS:
             sys.exit(f"Unknown target {t}")
 
-    cam_filter: Optional[List[int]] = None
+    cam_filter: list[int] | None = None
     if args.camera_indices.strip():
         cam_filter = []
         for part in args.camera_indices.split(","):
@@ -350,9 +334,9 @@ def main() -> None:
     work_root = report_dir / "work"
     work_root.mkdir(parents=True, exist_ok=True)
 
-    rows: List[Dict[str, Any]] = []
+    rows: list[dict[str, Any]] = []
 
-    def job(item: Tuple[int, str, Path]) -> Dict[str, Any]:
+    def job(item: tuple[int, str, Path]) -> dict[str, Any]:
         cam_idx, tid, img_dir = item
         cam_root = pack_root / f"camera_{cam_idx:03d}"
         return _run_one(

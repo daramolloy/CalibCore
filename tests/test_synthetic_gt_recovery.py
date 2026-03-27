@@ -21,13 +21,8 @@ import pytest
 _ROOT = Path(__file__).resolve().parents[1]
 _CALIB_APP = _ROOT / "build/default/CalibCore"
 _SCRIPT = _ROOT / "scripts/synthetic_gt_recovery_eval.py"
-_CAM0_CHECKER = (
-    _ROOT
-    / "tests/test_images/synthetic/calibration_images/camera_000/checkerboard/images"
-)
-_CAM0_GT = (
-    _ROOT / "tests/test_images/synthetic/calibration_images/camera_000/camera_gt.json"
-)
+_CAM0_CHECKER = _ROOT / "tests/test_images/synthetic/calibration_images/camera_000/checkerboard/images"
+_CAM0_GT = _ROOT / "tests/test_images/synthetic/calibration_images/camera_000/camera_gt.json"
 
 
 @pytest.mark.skipif(

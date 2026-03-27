@@ -11,6 +11,8 @@ square_size: 0.025
 
 cameras: []
 
+# Whole-frame outlier rejection: not emitted by the tune script’s YAML writer; see
+# docs/frame_outlier_rejection.md if you need it during hyperparameter search.
 frozen_hyperparams:
   detection_timeout_ms: 120000
   parallel_detections: true

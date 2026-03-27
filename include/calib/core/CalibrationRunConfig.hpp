@@ -143,6 +143,12 @@ struct CalibrationRunConfig {
      * Empty = auto: @c doe uses @c file; all other targets use @c directory.
      */
     std::string imageInputKind{};
+    /**
+     * Path to a prior @c outputs/calibration_result.json (or compatible export) for
+     * @c mode validate-intrinsics: intrinsics and distortion are loaded from this file and held
+     * fixed while poses are optimized on new images.
+     */
+    std::string referenceCalibrationJsonPath{};
     std::string targetConfigPath{};
     std::string targetId{"checkerboard"};
     std::string cameraModelId{"pinhole_radtan_dual"};

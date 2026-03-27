@@ -31,15 +31,16 @@ import math
 import subprocess
 import sys
 import tempfile
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT / "scripts") not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT / "scripts"))
 
 # Keep aligned with ``src/core/ModuleFactory.cpp`` ``availableCameraModelIds``.
-DEFAULT_CAMERA_MODELS: List[str] = [
+DEFAULT_CAMERA_MODELS: list[str] = [
     "pinhole",
     "brown_conrady",
     "brown_conrady_thin_prism",
@@ -57,7 +58,7 @@ DEFAULT_CAMERA_MODELS: List[str] = [
 ]
 
 # Match ``run_compare_all_sweep.py`` / image generator.
-TARGET_APP_ARGS: Dict[str, Tuple[List[str], Optional[str]]] = {
+TARGET_APP_ARGS: dict[str, tuple[list[str], str | None]] = {
     "checkerboard": (
         ["--rows", "6", "--cols", "9", "--square-size", "0.025"],
         None,
@@ -77,11 +78,11 @@ TARGET_APP_ARGS: Dict[str, Tuple[List[str], Optional[str]]] = {
 }
 
 
-def _load_gt(path: Path) -> Dict[str, Any]:
+def _load_gt(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def _gt_intrinsics_linear(gt: Dict[str, Any]) -> Dict[str, float]:
+def _gt_intrinsics_linear(gt: dict[str, Any]) -> dict[str, float]:
     return {
         "fx": float(gt["focal_length_x_pixels"]),
         "fy": float(gt["focal_length_y_pixels"]),
@@ -91,7 +92,7 @@ def _gt_intrinsics_linear(gt: Dict[str, Any]) -> Dict[str, float]:
     }
 
 
-def _gt_radial_poly_fwd(gt: Dict[str, Any]) -> List[float]:
+def _gt_radial_poly_fwd(gt: dict[str, Any]) -> list[float]:
     return [
         float(gt["radial_poly_forward_a1"]),
         float(gt["radial_poly_forward_a2"]),
@@ -101,7 +102,7 @@ def _gt_radial_poly_fwd(gt: Dict[str, Any]) -> List[float]:
     ]
 
 
-def _parse_calib_result(path: Path) -> Dict[str, Any]:
+def _parse_calib_result(path: Path) -> dict[str, Any]:
     if not path.is_file():
         return {}
     try:
@@ -128,8 +129,8 @@ def _parse_calib_result(path: Path) -> Dict[str, Any]:
     }
 
 
-def _linear_errors(est: Dict[str, float], gt: Dict[str, float]) -> Dict[str, float]:
-    out: Dict[str, float] = {}
+def _linear_errors(est: dict[str, float], gt: dict[str, float]) -> dict[str, float]:
+    out: dict[str, float] = {}
     for k in ("fx", "fy", "cx", "cy", "skew"):
         e = est[k]
         g = gt[k]
@@ -141,18 +142,18 @@ def _linear_errors(est: Dict[str, float], gt: Dict[str, float]) -> Dict[str, flo
     return out
 
 
-def _radial_poly_l2(est_coeffs: List[float], gt_coeffs: List[float]) -> float:
+def _radial_poly_l2(est_coeffs: list[float], gt_coeffs: list[float]) -> float:
     if not est_coeffs:
         return math.nan
     n = max(len(est_coeffs), len(gt_coeffs))
     e = list(est_coeffs) + [0.0] * (n - len(est_coeffs))
     g = list(gt_coeffs) + [0.0] * (n - len(gt_coeffs))
-    return math.sqrt(sum((a - b) ** 2 for a, b in zip(e, g)))
+    return math.sqrt(sum((a - b) ** 2 for a, b in zip(e, g, strict=False)))
 
 
-def _unique_order(rows: List[Dict[str, Any]], key: str) -> List[Any]:
+def _unique_order(rows: list[dict[str, Any]], key: str) -> list[Any]:
     seen: set = set()
-    out: List[Any] = []
+    out: list[Any] = []
     for r in rows:
         v = r[key]
         if v not in seen:
@@ -161,7 +162,7 @@ def _unique_order(rows: List[Dict[str, Any]], key: str) -> List[Any]:
     return out
 
 
-def _k_mean_rel_pct(r: Dict[str, Any]) -> float:
+def _k_mean_rel_pct(r: dict[str, Any]) -> float:
     fx = r.get("fx_rel_err_pct")
     fy = r.get("fy_rel_err_pct")
     if fx is None or fy is None or (isinstance(fx, float) and math.isnan(fx)):
@@ -171,7 +172,7 @@ def _k_mean_rel_pct(r: Dict[str, Any]) -> float:
     return (float(fx) + float(fy)) / 2.0
 
 
-def _print_console_report(rows: List[Dict[str, Any]]) -> None:
+def _print_console_report(rows: list[dict[str, Any]]) -> None:
     cameras = sorted({int(r["camera_index"]) for r in rows})
     targets = _unique_order(rows, "target")
     models = _unique_order(rows, "model")
@@ -194,13 +195,9 @@ def _print_console_report(rows: List[Dict[str, Any]]) -> None:
                 continue
             conv = [r for r in trows if r.get("converged")]
             fail = len(trows) - len(conv)
-            print(
-                f"  [{tid}]  converged {len(conv)}/{len(trows)}  (failed/non-conv: {fail})"
-            )
+            print(f"  [{tid}]  converged {len(conv)}/{len(trows)}  (failed/non-conv: {fail})")
             if conv:
-                best = min(
-                    conv, key=lambda r: (_k_mean_rel_pct(r), r.get("rms_px", 9e9))
-                )
+                best = min(conv, key=lambda r: (_k_mean_rel_pct(r), r.get("rms_px", 9e9)))
                 km = _k_mean_rel_pct(best)
                 print(
                     f"      best K (mean fx/fy rel err): {best['model']!r}  "
@@ -209,31 +206,18 @@ def _print_console_report(rows: List[Dict[str, Any]]) -> None:
                 )
                 if best["model"] == "radial_poly_cam":
                     l2 = best.get("fwd_dist_l2_vs_gt_radial_poly")
-                    if (
-                        l2 is not None
-                        and isinstance(l2, (int, float))
-                        and not math.isnan(float(l2))
-                    ):
-                        print(
-                            f"      radial_poly forward-coeff L2 vs GT: {float(l2):.6f}"
-                        )
+                    if l2 is not None and isinstance(l2, int | float) and not math.isnan(float(l2)):
+                        print(f"      radial_poly forward-coeff L2 vs GT: {float(l2):.6f}")
             print()
 
     print("--- Full matrix (fx rel % / fy rel % / RMS px) ---")
-    hdr = (
-        f"{'target':12} {'model':22} {'conv':5} "
-        f"{'fx%':>8} {'fy%':>8} {'K%':>8} {'rms':>8} {'fwdL2':>8}"
-    )
+    hdr = f"{'target':12} {'model':22} {'conv':5} {'fx%':>8} {'fy%':>8} {'K%':>8} {'rms':>8} {'fwdL2':>8}"
     print(hdr)
     print("-" * len(hdr))
     for r in rows:
         km = _k_mean_rel_pct(r)
         l2 = r.get("fwd_dist_l2_vs_gt_radial_poly")
-        l2s = (
-            f"{l2:8.4f}"
-            if l2 is not None and not (isinstance(l2, float) and math.isnan(l2))
-            else "     nan"
-        )
+        l2s = f"{l2:8.4f}" if l2 is not None and not (isinstance(l2, float) and math.isnan(l2)) else "     nan"
         print(
             f"{r['target']:12} {r['model']:22} {str(r['converged']):5} "
             f"{r['fx_rel_err_pct']:8.2f} {r['fy_rel_err_pct']:8.2f} "
@@ -249,14 +233,14 @@ def _print_console_report(rows: List[Dict[str, Any]]) -> None:
 
 
 def _write_plots(
-    rows: List[Dict[str, Any]],
+    rows: list[dict[str, Any]],
     targets: Sequence[str],
     models: Sequence[str],
     out_dir: Path,
-) -> Optional[Path]:
+) -> Path | None:
     try:
-        import numpy as np
         import matplotlib
+        import numpy as np
 
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
@@ -287,9 +271,7 @@ def _write_plots(
 
     vmax_fx = float(np.nanpercentile(fx, 95)) if np.isfinite(fx).any() else 100.0
     vmax_fx = max(vmax_fx, 1.0)
-    im0 = axes[0].imshow(
-        fx, aspect="auto", vmin=0.0, vmax=min(vmax_fx, 200.0), cmap="magma"
-    )
+    im0 = axes[0].imshow(fx, aspect="auto", vmin=0.0, vmax=min(vmax_fx, 200.0), cmap="magma")
     axes[0].set_title("Fx relative error vs GT (%) — lower is closer K")
     axes[0].set_yticks(range(n_t))
     axes[0].set_yticklabels(targets)
@@ -299,9 +281,7 @@ def _write_plots(
 
     vmax_r = float(np.nanpercentile(rms, 95)) if np.isfinite(rms).any() else 10.0
     vmax_r = max(vmax_r, 0.1)
-    im1 = axes[1].imshow(
-        rms, aspect="auto", vmin=0.0, vmax=min(vmax_r, 500.0), cmap="viridis_r"
-    )
+    im1 = axes[1].imshow(rms, aspect="auto", vmin=0.0, vmax=min(vmax_r, 500.0), cmap="viridis_r")
     axes[1].set_title("RMS reprojection (px) — lower is better fit to observations")
     axes[1].set_yticks(range(n_t))
     axes[1].set_yticklabels(targets)
@@ -316,7 +296,7 @@ def _write_plots(
     return png
 
 
-def _parse_indices(spec: str, max_index: int) -> List[int]:
+def _parse_indices(spec: str, max_index: int) -> list[int]:
     out: set = set()
     for part in spec.split(","):
         part = part.strip()
@@ -340,7 +320,7 @@ def _run_single(
     model_id: str,
     detection_timeout_ms: int,
     max_iterations: int,
-) -> Tuple[int, Dict[str, Any]]:
+) -> tuple[int, dict[str, Any]]:
     extra, doe_yaml = TARGET_APP_ARGS[target_id]
     run_yaml = work_dir / "_synth_gt_run.yaml"
     if target_id == "doe":
@@ -389,7 +369,7 @@ def _run_single(
             f"  detection_timeout_ms: {detection_timeout_ms}\n"
         )
     run_yaml.write_text(body, encoding="utf-8")
-    cmd: List[str] = [
+    cmd: list[str] = [
         str(calib_app),
         "--config",
         str(run_yaml.resolve()),
@@ -454,9 +434,7 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="CSV path (default: outputs/synthetic_gt_recovery/gt_recovery_<camera>.csv).",
     )
-    p.add_argument(
-        "--quiet", action="store_true", help="Do not print the summary table."
-    )
+    p.add_argument("--quiet", action="store_true", help="Do not print the summary table.")
     p.add_argument(
         "--no-plots",
         action="store_true",
@@ -494,7 +472,7 @@ def main() -> None:
         raise SystemExit("No camera indices")
 
     out_default_dir = repo / "outputs" / "synthetic_gt_recovery"
-    rows: List[Dict[str, Any]] = []
+    rows: list[dict[str, Any]] = []
 
     for cam_idx in cams:
         cam_dir = pack / f"camera_{cam_idx:03d}"
@@ -515,9 +493,7 @@ def main() -> None:
                 continue
 
             for model_id in models:
-                with tempfile.TemporaryDirectory(
-                    prefix=f"gt_eval_{cam_idx}_{tid}_{model_id}_"
-                ) as td:
+                with tempfile.TemporaryDirectory(prefix=f"gt_eval_{cam_idx}_{tid}_{model_id}_") as td:
                     work = Path(td)
                     code, pr = _run_single(
                         calib_app,
@@ -541,7 +517,7 @@ def main() -> None:
                 if model_id == "radial_poly_cam":
                     fwd_l2 = _radial_poly_l2(pr.get("forward_coeffs", []), gt_poly)
 
-                row: Dict[str, Any] = {
+                row: dict[str, Any] = {
                     "camera_index": cam_idx,
                     "target": tid,
                     "model": model_id,
@@ -567,10 +543,7 @@ def main() -> None:
     out_csv = args.output_csv
     if out_csv is None:
         out_default_dir.mkdir(parents=True, exist_ok=True)
-        out_csv = (
-            out_default_dir
-            / f"gt_recovery_cameras_{'_'.join(str(c) for c in cams)}.csv"
-        )
+        out_csv = out_default_dir / f"gt_recovery_cameras_{'_'.join(str(c) for c in cams)}.csv"
     else:
         out_csv = out_csv.resolve()
         out_csv.parent.mkdir(parents=True, exist_ok=True)

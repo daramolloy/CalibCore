@@ -17,7 +17,7 @@
 namespace fs = std::filesystem;
 
 static fs::path writeTempFile(std::string_view basename, std::string_view content) {
-    const auto dir = fs::temp_directory_path() / "ucc_CalibrationRunConfig_test";
+    const auto dir = fs::temp_directory_path() / "calibcore_CalibrationRunConfig_test";
     fs::create_directories(dir);
     const auto path = dir / basename;
     std::ofstream out(path, std::ios::binary);
@@ -129,6 +129,20 @@ static void test_validate_bounds() {
     bad = calib::core::makeDefaultCalibrationRunConfig();
     bad.pipeline.frameQuality.claheClipLimit = 0.0;
     assert(!calib::core::validateCalibrationRunConfig(bad, nullptr));
+
+    bad = calib::core::makeDefaultCalibrationRunConfig();
+    bad.mode = "validate-intrinsics";
+    err.clear();
+    assert(!calib::core::validateCalibrationRunConfig(bad, &err));
+    assert(err.find("empty") != std::string::npos);
+
+    bad.referenceCalibrationJsonPath = "/nonexistent/calibration_result.json";
+    err.clear();
+    assert(!calib::core::validateCalibrationRunConfig(bad, &err));
+    assert(err.find("does not exist") != std::string::npos);
+
+    bad.referenceCalibrationJsonPath = writeTempFile("ref_calib.json", "{}").string();
+    assert(calib::core::validateCalibrationRunConfig(bad, nullptr));
 }
 
 static void test_load_legacy_flat() {

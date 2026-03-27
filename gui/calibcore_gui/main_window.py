@@ -22,10 +22,10 @@ from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
-    QGraphicsScene,
-    QGraphicsView,
     QFileDialog,
     QFrame,
+    QGraphicsScene,
+    QGraphicsView,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
@@ -37,11 +37,11 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
-    QStackedWidget,
     QSplitter,
-    QTabWidget,
+    QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -69,9 +69,7 @@ class ImagePreview(QGraphicsView):
         self._scene = QGraphicsScene(self)
         self.setScene(self._scene)
 
-        self.setRenderHints(
-            QPainter.RenderHint.SmoothPixmapTransform | QPainter.RenderHint.Antialiasing
-        )
+        self.setRenderHints(QPainter.RenderHint.SmoothPixmapTransform | QPainter.RenderHint.Antialiasing)
         self.setBackgroundBrush(Qt.GlobalColor.black)
         self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
         self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
@@ -162,14 +160,14 @@ class MainWindow(QMainWindow):
         self.resize(1280, 720)
         self.setMinimumSize(960, 640)
 
-        self._ucc = resolve_calibcore_binary()
+        self._calibcore_exe = resolve_calibcore_binary()
         self._workspace: Path | None = None
         self._cancelled_run = False
         self._last_run_mode = "single"
         self._compare_total_models = 0
         self._progress_max_steps = 6
         self._progress_current_step = 0
-        self._runner = CalibrationProcess(self._ucc, self) if self._ucc else None
+        self._runner = CalibrationProcess(self._calibcore_exe, self) if self._calibcore_exe else None
         if self._runner:
             self._connect_runner_signals(self._runner)
 
@@ -182,9 +180,7 @@ class MainWindow(QMainWindow):
         self._run_elapsed_base = QElapsedTimer()
 
         self._build_menu()
-        self.statusBar().showMessage(
-            "Ready — use Input, then Run; review Results, Console, or Debug tools."
-        )
+        self.statusBar().showMessage("Ready — use Input, then Run; review Results, Console, or Debug tools.")
         central = QWidget()
         self.setCentralWidget(central)
         root = QVBoxLayout(central)
@@ -256,18 +252,14 @@ class MainWindow(QMainWindow):
         self._image_edit.setMaximumHeight(72)
         img_row.addWidget(self._image_edit, 1)
         bi = QPushButton("Browse…")
-        bi.setToolTip(
-            "Choose image folder (or cancel folder dialog to pick a single file)"
-        )
+        bi.setToolTip("Choose image folder (or cancel folder dialog to pick a single file)")
         bi.clicked.connect(self._browse_images)
         img_row.addWidget(bi)
         io_l.addLayout(img_row)
 
         out_row = QHBoxLayout()
         self._output_dir_edit = QPlainTextEdit()
-        self._output_dir_edit.setPlaceholderText(
-            "Output directory (base folder for runs)…"
-        )
+        self._output_dir_edit.setPlaceholderText("Output directory (base folder for runs)…")
         self._output_dir_edit.setMaximumHeight(54)
         self._output_dir_edit.setPlainText(self._default_output_root)
         out_row.addWidget(self._output_dir_edit, 1)
@@ -313,13 +305,9 @@ class MainWindow(QMainWindow):
 
         self._try_reload_frame_list()
 
-        self._debug_cb = QCheckBox(
-            "Debug diagnostics (viz, summaries, runtime profile)"
-        )
+        self._debug_cb = QCheckBox("Debug diagnostics (viz, summaries, runtime profile)")
         self._debug_cb.setChecked(True)
-        self._debug_cb.setToolTip(
-            "Sets pipeline.debug — writes outputs/viz, HTML/MD summaries when enabled"
-        )
+        self._debug_cb.setToolTip("Sets pipeline.debug — writes outputs/viz, HTML/MD summaries when enabled")
 
         layout.addWidget(io)
 
@@ -356,13 +344,9 @@ class MainWindow(QMainWindow):
         self._per_frame_table.setHorizontalHeaderLabels(
             ["Frame", "RMS (px)", "Max (px)", "Mean abs (px)", "Points"],
         )
-        self._per_frame_table.horizontalHeader().setSectionResizeMode(
-            0, QHeaderView.ResizeMode.Stretch
-        )
+        self._per_frame_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         for col in range(1, 5):
-            self._per_frame_table.horizontalHeader().setSectionResizeMode(
-                col, QHeaderView.ResizeMode.ResizeToContents
-            )
+            self._per_frame_table.horizontalHeader().setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
         self._per_frame_hint = QLabel(
             "After a solve, rows are sorted by RMS (worst first). Uncheck bad frames under "
             "<b>Frames to include</b> on the <b>Input & settings</b> tab, then Run again."
@@ -433,9 +417,7 @@ class MainWindow(QMainWindow):
         compare_l.setContentsMargins(0, 0, 0, 0)
         compare_l.setSpacing(8)
 
-        self._compare_models_btn = QPushButton(
-            "Run camera model analysis (compare all)"
-        )
+        self._compare_models_btn = QPushButton("Run camera model analysis (compare all)")
         self._compare_models_btn.setObjectName("primaryButton")
         self._compare_models_btn.clicked.connect(self._run_camera_model_analysis)
         self._compare_models_btn.setToolTip(
@@ -497,20 +479,16 @@ class MainWindow(QMainWindow):
         )
 
     def _refresh_bin_display(self) -> None:
-        if self._ucc and self._ucc.is_file():
-            self._bin_label.setText(f"Binary: {self._ucc}")
+        if self._calibcore_exe and self._calibcore_exe.is_file():
+            self._bin_label.setText(f"Binary: {self._calibcore_exe}")
         else:
             err = get_last_resolution_error()
             if err:
-                self._bin_label.setText(
-                    "Binary: ambiguous (multiple found) — use Locate binary… to choose one"
-                )
+                self._bin_label.setText("Binary: ambiguous (multiple found) — use Locate binary… to choose one")
                 if hasattr(self, "_log"):
                     self._append_log(f"[gui] {err}\n")
             else:
-                self._bin_label.setText(
-                    "Binary: not found — set CALIBCORE_EXE or use Locate"
-                )
+                self._bin_label.setText("Binary: not found — set CALIBCORE_EXE or use Locate")
 
     def _browse_binary(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -520,10 +498,10 @@ class MainWindow(QMainWindow):
             "Executable (CalibCore CalibCore.exe);;All (*)",
         )
         if path:
-            self._ucc = Path(path)
+            self._calibcore_exe = Path(path)
             if self._runner:
                 self._runner.deleteLater()
-            self._runner = CalibrationProcess(self._ucc, self)
+            self._runner = CalibrationProcess(self._calibcore_exe, self)
             self._connect_runner_signals(self._runner)
             self._refresh_bin_display()
 
@@ -593,9 +571,7 @@ class MainWindow(QMainWindow):
             if img.isNull():
                 continue
             it = QListWidgetItem(child.name)
-            it.setFlags(
-                it.flags() | Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable
-            )
+            it.setFlags(it.flags() | Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable)
             it.setData(Qt.ItemDataRole.UserRole, str(child.resolve()))
             it.setCheckState(Qt.CheckState.Checked)
             pm = QPixmap.fromImage(
@@ -657,9 +633,7 @@ class MainWindow(QMainWindow):
                 )
             return
 
-        solve_m = re.search(
-            r"compare-all:\s*solving model\s*\[(\d+)/(\d+)\]\s*(.+)$", s
-        )
+        solve_m = re.search(r"compare-all:\s*solving model\s*\[(\d+)/(\d+)\]\s*(.+)$", s)
         if solve_m:
             try:
                 idx = int(solve_m.group(1))
@@ -671,13 +645,9 @@ class MainWindow(QMainWindow):
                 self._compare_total_models = total
                 self._progress.setRange(0, total)
                 self._progress.setValue(min(max(idx, 0), total))
-                self.statusBar().showMessage(
-                    f"Camera model analysis: solving {model_label} ({idx}/{total})…"
-                )
+                self.statusBar().showMessage(f"Camera model analysis: solving {model_label} ({idx}/{total})…")
             else:
-                self.statusBar().showMessage(
-                    f"Camera model analysis: solving {model_label}…"
-                )
+                self.statusBar().showMessage(f"Camera model analysis: solving {model_label}…")
             return
 
         def bump(step: int, msg: str) -> None:
@@ -694,11 +664,7 @@ class MainWindow(QMainWindow):
         if "Detection time:" in s or "detection_quality" in s:
             bump(2, "Detection complete…")
             return
-        if (
-            "Solve time:" in s
-            or "Best model:" in s
-            or "Model comparison (best first):" in s
-        ):
+        if "Solve time:" in s or "Best model:" in s or "Model comparison (best first):" in s:
             bump(3, "Solve/analysis running…")
             return
         if "Visualisation time:" in s or "Wrote visualisations:" in s:
@@ -716,7 +682,7 @@ class MainWindow(QMainWindow):
         return
 
     def _run(self) -> None:
-        if not self._ucc or not self._ucc.is_file():
+        if not self._calibcore_exe or not self._calibcore_exe.is_file():
             QMessageBox.warning(self, "Binary", "Set the CalibCore executable first.")
             return
         cfg_text = self._config_edit.toPlainText().strip().splitlines()
@@ -727,9 +693,7 @@ class MainWindow(QMainWindow):
         config_path = Path(cfg_text[0].strip())
         image_path = Path(img_text[0].strip())
         out_lines = self._output_dir_edit.toPlainText().strip().splitlines()
-        output_root = (
-            Path(out_lines[0].strip()) if out_lines else Path(self._default_output_root)
-        )
+        output_root = Path(out_lines[0].strip()) if out_lines else Path(self._default_output_root)
         self._cancelled_run = False
         try:
             if image_path.is_dir():
@@ -779,9 +743,7 @@ class MainWindow(QMainWindow):
         self._progress.setVisible(True)
         self._run_elapsed_base.start()
         self._run_elapsed_timer.start()
-        self.statusBar().showMessage(
-            "Running calibration… 00:00 — this can take several minutes on large image sets."
-        )
+        self.statusBar().showMessage("Running calibration… 00:00 — this can take several minutes on large image sets.")
 
         assert self._runner is not None
         self._append_log(
@@ -796,7 +758,7 @@ class MainWindow(QMainWindow):
         self._runner.start_run(workspace, run_yaml, image_arg)
 
     def _run_camera_model_analysis(self) -> None:
-        if not self._ucc or not self._ucc.is_file():
+        if not self._calibcore_exe or not self._calibcore_exe.is_file():
             QMessageBox.warning(self, "Binary", "Set the CalibCore executable first.")
             return
 
@@ -809,9 +771,7 @@ class MainWindow(QMainWindow):
         config_path = Path(cfg_text[0].strip())
         image_path = Path(img_text[0].strip())
         out_lines = self._output_dir_edit.toPlainText().strip().splitlines()
-        output_root = (
-            Path(out_lines[0].strip()) if out_lines else Path(self._default_output_root)
-        )
+        output_root = Path(out_lines[0].strip()) if out_lines else Path(self._default_output_root)
 
         self._cancelled_run = False
         try:
@@ -870,9 +830,7 @@ class MainWindow(QMainWindow):
         )
 
         assert self._runner is not None
-        self._append_log(
-            "\n--- Comparing camera models: ranking by MAE (lower is better). ---\n"
-        )
+        self._append_log("\n--- Comparing camera models: ranking by MAE (lower is better). ---\n")
         self._per_frame_hint.setText(
             "Per-image reprojection diagnostics are still shown in the table above (worst RMS first). "
             "Use Debug tools → Camera model analysis for the ranked camera-model comparison."
@@ -971,30 +929,20 @@ class MainWindow(QMainWindow):
                     summary_lines.append(str(data.get("solverSummary") or ""))
                     summary_lines.append("")
                 q = data.get("quality") or {}
-                summary_lines.append(
-                    f"RMS reprojection (px): {q.get('rmsReprojectionError')}"
-                )
-                summary_lines.append(
-                    f"Max reprojection (px): {q.get('maxReprojectionError')}"
-                )
+                summary_lines.append(f"RMS reprojection (px): {q.get('rmsReprojectionError')}")
+                summary_lines.append(f"Max reprojection (px): {q.get('maxReprojectionError')}")
                 intr = data.get("intrinsics") or {}
-                summary_lines.append(
-                    f"fx={intr.get('fx')} fy={intr.get('fy')} cx={intr.get('cx')} cy={intr.get('cy')}"
-                )
+                summary_lines.append(f"fx={intr.get('fx')} fy={intr.get('fy')} cx={intr.get('cx')} cy={intr.get('cy')}")
                 summary_lines.append("")
                 summary_lines.append("--- Full JSON ---")
                 summary_lines.append("")
-                self._results_text.setPlainText(
-                    "\n".join(summary_lines) + "\n" + json.dumps(data, indent=2)
-                )
+                self._results_text.setPlainText("\n".join(summary_lines) + "\n" + json.dumps(data, indent=2))
             except (OSError, json.JSONDecodeError) as e:
                 self._per_frame_table.setRowCount(0)
                 self._results_text.setPlainText(f"Could not parse JSON: {e}")
         else:
             self._per_frame_table.setRowCount(0)
-            self._results_text.setPlainText(
-                "No calibration_result.json (run may have failed early)."
-            )
+            self._results_text.setPlainText("No calibration_result.json (run may have failed early).")
 
         comp = out / "calibration_model_comparison.json"
         if comp.is_file():
@@ -1038,9 +986,7 @@ class MainWindow(QMainWindow):
                 self._compare_table.setRowCount(len(models))
                 missing_new_fields = False
                 for row, m in enumerate(models):
-                    self._compare_table.setItem(
-                        row, 0, QTableWidgetItem(str(m.get("modelId", "")))
-                    )
+                    self._compare_table.setItem(row, 0, QTableWidgetItem(str(m.get("modelId", ""))))
                     param_summary = m.get("parameterSummary")
                     if not isinstance(param_summary, str) or not param_summary.strip():
                         param_summary = "—"
@@ -1058,20 +1004,12 @@ class MainWindow(QMainWindow):
                         4,
                         QTableWidgetItem(_fmt_num(m.get("maxReprojectionError", None))),
                     )
-                    self._compare_table.setItem(
-                        row, 5, QTableWidgetItem(_fmt_num(m.get("solveTimeMs", None)))
-                    )
+                    self._compare_table.setItem(row, 5, QTableWidgetItem(_fmt_num(m.get("solveTimeMs", None))))
                     if m.get("solveTimeMs", None) is None:
                         missing_new_fields = True
-                    self._compare_table.setItem(
-                        row, 6, QTableWidgetItem(str(m.get("solverSummary", ""))[:80])
-                    )
-                    self._compare_table.setItem(
-                        row, 7, QTableWidgetItem(_fmt_bool(m.get("converged", None)))
-                    )
-                self._compare_table.horizontalHeader().setSectionResizeMode(
-                    QHeaderView.ResizeMode.ResizeToContents
-                )
+                    self._compare_table.setItem(row, 6, QTableWidgetItem(str(m.get("solverSummary", ""))[:80]))
+                    self._compare_table.setItem(row, 7, QTableWidgetItem(_fmt_bool(m.get("converged", None))))
+                self._compare_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
                 if missing_new_fields:
                     self._append_log(
                         "[gui] comparison JSON is missing parameterSummary/solveTimeMs for some rows. "
@@ -1150,10 +1088,7 @@ class MainWindow(QMainWindow):
                 if comp.is_file():
                     for i, p in enumerate(items):
                         n = p.name.lower()
-                        if (
-                            n.startswith("compare_all_")
-                            and p.suffix.lower() in image_exts
-                        ):
+                        if n.startswith("compare_all_") and p.suffix.lower() in image_exts:
                             preferred_row = i
                             break
                     if preferred_row is None:
@@ -1161,22 +1096,19 @@ class MainWindow(QMainWindow):
                             if p.name.lower().startswith("compare_all_"):
                                 preferred_row = i
                                 break
-                self._viz_list.setCurrentRow(
-                    0 if preferred_row is None else preferred_row
-                )
+                self._viz_list.setCurrentRow(0 if preferred_row is None else preferred_row)
 
     def _render_plotly_csv(self, csv_path: Path) -> None:
         if self._plot_web_view is None:
             # QWebEngineView import/runtime missing.
             if getattr(self, "_plotly_msg", None) is not None:
-                self._plotly_msg.setText(
-                    "Interactive Plotly requires Qt WebEngine (QWebEngineView)."
-                )
+                self._plotly_msg.setText("Interactive Plotly requires Qt WebEngine (QWebEngineView).")
                 self._viz_stack.setCurrentWidget(self._plotly_msg)
             return
 
         try:
             import csv as _csv
+
             import plotly.graph_objects as go
         except Exception as e:  # noqa: BLE001
             if getattr(self, "_plotly_msg", None) is not None:
@@ -1188,7 +1120,7 @@ class MainWindow(QMainWindow):
         if stem == "compare_all_angular_resolution_vs_field_angle.csv":
             # Header: model_id,angle_deg,resolution_deg_per_px
             by_model: dict[str, list[tuple[float, float]]] = {}
-            with open(csv_path, "r", encoding="utf-8") as f:
+            with open(csv_path, encoding="utf-8") as f:
                 rdr = _csv.DictReader(f)
                 for row in rdr:
                     mid = (row.get("model_id") or "").strip()
@@ -1226,7 +1158,7 @@ class MainWindow(QMainWindow):
         elif stem == "compare_all_field_angle_error.csv":
             # Header: model_id,angle_deg,error_mean_px,error_max_px,samples
             by_model: dict[str, list[tuple[float, float, float]]] = {}
-            with open(csv_path, "r", encoding="utf-8") as f:
+            with open(csv_path, encoding="utf-8") as f:
                 rdr = _csv.DictReader(f)
                 for row in rdr:
                     mid = (row.get("model_id") or "").strip()
@@ -1262,7 +1194,7 @@ class MainWindow(QMainWindow):
         elif stem == "compare_all_radius_vs_field_angle.csv":
             # Header: model_id,angle_deg,radius_px
             by_model: dict[str, list[tuple[float, float]]] = {}
-            with open(csv_path, "r", encoding="utf-8") as f:
+            with open(csv_path, encoding="utf-8") as f:
                 rdr = _csv.DictReader(f)
                 for row in rdr:
                     mid = (row.get("model_id") or "").strip()
@@ -1298,13 +1230,11 @@ class MainWindow(QMainWindow):
             xs: list[float] = []
             ys_mean: list[float] = []
             # Min/max can be noisy for asymmetric models; plot mean only.
-            with open(csv_path, "r", encoding="utf-8") as f:
+            with open(csv_path, encoding="utf-8") as f:
                 rdr = _csv.DictReader(f)
                 # Be robust to UTF-8 BOM in the first header (common when CSVs are opened/saved in Excel).
                 if rdr.fieldnames:
-                    rdr.fieldnames = [
-                        fn.lstrip("\ufeff").strip() for fn in rdr.fieldnames
-                    ]
+                    rdr.fieldnames = [fn.lstrip("\ufeff").strip() for fn in rdr.fieldnames]
 
                 def _f(row: dict[str, str], key: str) -> float:
                     # Try the key as-is and BOM-prefixed variants; fall back to 0.0.
@@ -1334,7 +1264,7 @@ class MainWindow(QMainWindow):
             # If everything is zero, surface a helpful debug message instead of silently drawing a flat line.
             if xs and max(ys_mean) == 0.0:
                 try:
-                    with open(csv_path, "r", encoding="utf-8") as f2:
+                    with open(csv_path, encoding="utf-8") as f2:
                         first = f2.read(256)
                 except Exception:
                     first = ""
@@ -1369,7 +1299,7 @@ class MainWindow(QMainWindow):
                 margin={"l": 60, "r": 20, "t": 60, "b": 50},
             )
         elif stem == "angular_resolution_vs_field_angle.csv":
-            with open(csv_path, "r", encoding="utf-8") as f:
+            with open(csv_path, encoding="utf-8") as f:
                 rdr = _csv.DictReader(f)
                 xs: list[float] = []
                 ys_mean: list[float] = []
@@ -1402,7 +1332,7 @@ class MainWindow(QMainWindow):
             mean_y: list[float] = []
             max_y: list[float] = []
             samples: list[int] = []
-            with open(csv_path, "r", encoding="utf-8") as f:
+            with open(csv_path, encoding="utf-8") as f:
                 rdr = _csv.DictReader(f)
                 for row in rdr:
                     xs.append(float(row.get("angle_deg") or 0.0))
@@ -1452,7 +1382,7 @@ class MainWindow(QMainWindow):
             kp: list[float] = []
             exp: list[float] = []
             cov: list[float] = []
-            with open(csv_path, "r", encoding="utf-8") as f:
+            with open(csv_path, encoding="utf-8") as f:
                 rdr = _csv.DictReader(f)
                 for row in rdr:
                     frames.append(str(row.get("frame_id") or ""))
@@ -1461,9 +1391,7 @@ class MainWindow(QMainWindow):
                     cov.append(float(row.get("coverage") or 0.0))
 
             fig = go.Figure()
-            fig.add_trace(
-                go.Bar(x=frames, y=cov, name="Coverage", marker_color="#2563eb")
-            )
+            fig.add_trace(go.Bar(x=frames, y=cov, name="Coverage", marker_color="#2563eb"))
             fig.update_layout(
                 title="Per-frame detection coverage",
                 xaxis_title="Frame",
@@ -1479,7 +1407,7 @@ class MainWindow(QMainWindow):
             max_h = 0.0
             max_x = 0.0
             max_y = 0.0
-            with open(csv_path, "r", encoding="utf-8") as f:
+            with open(csv_path, encoding="utf-8") as f:
                 rdr = _csv.DictReader(f)
                 for row in rdr:
                     x = float(row.get("x_px") or 0.0)
@@ -1575,11 +1503,9 @@ class MainWindow(QMainWindow):
                     a += x1 * y2 - x2 * y1
                 return abs(a) * 0.5
 
-            hull = _convex_hull(list(zip(xs, ys)))
+            hull = _convex_hull(list(zip(xs, ys, strict=False)))
             hull_area = _poly_area(hull)
-            coverage_ratio = (
-                hull_area / (img_w * img_h) if img_w > 0 and img_h > 0 else 0.0
-            )
+            coverage_ratio = hull_area / (img_w * img_h) if img_w > 0 and img_h > 0 else 0.0
             coverage_pct = max(0.0, min(100.0, coverage_ratio * 100.0))
 
             # Image boundary rectangle + hull overlay (visual sanity check).
@@ -1625,9 +1551,7 @@ class MainWindow(QMainWindow):
         self._plot_web_view.setHtml(html)
         self._viz_stack.setCurrentWidget(self._plot_web_view)
 
-    def _on_viz_selected(
-        self, cur: QListWidgetItem | None, _prev: QListWidgetItem | None
-    ) -> None:
+    def _on_viz_selected(self, cur: QListWidgetItem | None, _prev: QListWidgetItem | None) -> None:
         if cur is None:
             self._preview.set_image_path(None)
             self._viz_stack.setCurrentWidget(self._preview)
@@ -1653,9 +1577,7 @@ class MainWindow(QMainWindow):
         if not src.is_file():
             QMessageBox.information(self, "Export", "No JSON result yet.")
             return
-        path, _ = QFileDialog.getSaveFileName(
-            self, "Save JSON", "calibration_result.json", "JSON (*.json)"
-        )
+        path, _ = QFileDialog.getSaveFileName(self, "Save JSON", "calibration_result.json", "JSON (*.json)")
         if path:
             shutil.copy2(src, path)
 
@@ -1664,13 +1586,9 @@ class MainWindow(QMainWindow):
             return
         src = self._outputs(self._workspace) / "calibration_eeprom.bin"
         if not src.is_file():
-            QMessageBox.information(
-                self, "Export", "No EEPROM file (non-converged or missing)."
-            )
+            QMessageBox.information(self, "Export", "No EEPROM file (non-converged or missing).")
             return
-        path, _ = QFileDialog.getSaveFileName(
-            self, "Save EEPROM", "calibration_eeprom.bin", "Binary (*.bin)"
-        )
+        path, _ = QFileDialog.getSaveFileName(self, "Save EEPROM", "calibration_eeprom.bin", "Binary (*.bin)")
         if path:
             shutil.copy2(src, path)
 

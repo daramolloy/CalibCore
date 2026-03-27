@@ -28,6 +28,16 @@ cameras:
 # frozen_hyperparams:
 #   max_iterations: 600
 #   robust_loss: true
+#
+# Whole-frame outlier rejection is NOT in the Optuna search space; merge into generated
+# trial YAMLs by hand or extend scripts/tune_calibration_hyperparams.py if you need it.
+# See docs/frame_outlier_rejection.md and configs/calibration_run_config_reference.yaml.
+# Example (flat keys; nested under solver: also works):
+#   frame_outlier_rejection: 1
+#   frame_outlier_max_passes: 2
+#   frame_outlier_rms_median_multiplier: 5.0
+#   frame_outlier_min_absolute_rms_px: 2.5
+#   frame_outlier_min_remaining_frames: 6
 
 # Optional: override or disable individual tuned dimensions.
 # Use an empty mapping for a key to remove it from the default search space (then freeze it).
