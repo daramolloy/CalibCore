@@ -1,0 +1,299 @@
+%YAML:1.0
+---
+# =============================================================================
+# CalibCore — full run configuration reference (commented)
+# =============================================================================
+#
+# Purpose: Single place to see what each YAML key means, acceptable values, and
+# how it maps to C++ (CalibrationRunConfig, SolverOptions, PipelineSettings).
+#
+# Usage: Copy the blocks you need into your own file. Omitted keys keep defaults
+# from makeDefaultCalibrationRunConfig() (see also: CalibCore
+# --dump-default-config).
+#
+# Parser: OpenCV cv::FileStorage (YAML or JSON). Booleans must be 0 or 1.
+#
+# Precedence: Nested maps (modules, paths, target_geometry, solver, pipeline)
+# override legacy flat keys at file root when both are present.
+#
+# Command line: CalibCore --config <this-or-your-file.yaml> --image <path>
+#
+# -----------------------------------------------------------------------------
+# Registered module IDs (from calib::core::ModuleFactory)
+# -----------------------------------------------------------------------------
+#
+# targets:
+#   checkerboard, charuco, apriltag, circular, asymmetric_circles, aruco_grid, doe
+#
+# camera_model:
+#   pinhole, brown_conrady, brown_conrady_thin_prism, pinhole_radtan_dual,
+#   radial_poly_cam, kannala_brandt_fisheye, opencv_fisheye, division_distortion,
+#   pinhole_radial_symmetric, omni, double_sphere, eucm, scaramuzza_ocam,
+#   rational_function, generic_bspline
+#
+# solver: ceres
+# eeprom_layout: basic_v1
+#
+# -----------------------------------------------------------------------------
+# Optional paths.target_config (OpenCV YAML) — merged into TargetFactoryOptions
+# -----------------------------------------------------------------------------
+#
+# Sections: optional "common" plus one block per target id (e.g. charuco:, doe:).
+# Keys used by the app when present:
+#   common / per-target: rows, cols, square_size_m
+#   charuco / apriltag / circular / asymmetric_circles / aruco_grid: marker_size_m,
+#     tag_size_m, tag_spacing_m, layout_columns, layout_rows (as applicable)
+#   doe: lambda_um, period_x_um, period_y_um (same as target_geometry.doe in the run file; run YAML wins)
+#
+# =============================================================================
+
+# Schema version for forward-compatible loaders (currently informational).
+config_version: 1
+
+# Run mode: "single" = one camera model solve; "compare-all" = evaluate every
+# registered camera model and pick best (see application help / architecture docs).
+mode: single
+
+# ---------------------------------------------------------------------------
+# modules — which implementation handles detection, projection, solving, EEPROM
+# ---------------------------------------------------------------------------
+modules:
+  # Target detector id (see list above).
+  target: checkerboard
+  # Camera projection + distortion model id (see list above).
+  camera_model: pinhole_radtan_dual
+  # Nonlinear solver backend id (only "ceres" is built in).
+  solver: ceres
+  # Binary EEPROM packing format id for outputs/calibration_eeprom.bin.
+  eeprom_layout: basic_v1
+
+# ---------------------------------------------------------------------------
+# paths — where inputs and optional detector sidecars live
+# ---------------------------------------------------------------------------
+paths:
+  # How --image is interpreted: "directory" = folder of images; "file" = single
+  # image. Empty string = auto: target "doe" → file; all other targets → directory.
+  image_input: ""
+  # Optional default image directory when not passing --image (legacy; often empty).
+  images_dir: ""
+  # Optional OpenCV YAML/JSON with extra geometry for the chosen target (see header).
+  target_config: ""
+
+# ---------------------------------------------------------------------------
+# target_geometry — per-target-type geometry (nested maps; legacy flat keys still load)
+# ---------------------------------------------------------------------------
+# - planar: rows, cols, square_size (or square_size_m) — checkerboard, ChArUco, circle grids,
+#   AprilTag / ArUco grids, etc. (meters for pitch).
+# - doe: lambda_um, period_x_um, period_y_um — required when modules.target is doe (µm).
+#   Planar fields are unused for DoE detection but may remain at defaults.
+#
+target_geometry:
+  planar:
+    # Inner corner rows for checkerboard; dot rows for circle grids; marker rows
+    # for apriltag layout / aruco_grid markersY; ChArUco uses board cell counts, etc.
+    rows: 6
+    # Inner corner columns; dot columns; marker columns for grids; etc.
+    cols: 9
+    # Nominal square pitch (checkerboard cell, circle spacing, ChArUco square size).
+    square_size: 0.025
+    # Alias for square_size (same field); either name loads into squareSizeMeters.
+    # square_size_m: 0.025
+  doe:
+    lambda_um: 0.6328
+    period_x_um: 43.9
+    period_y_um: 43.9
+
+# ---------------------------------------------------------------------------
+# solver — bundle adjustment bounds + Ceres Solver::Options mirror
+# ---------------------------------------------------------------------------
+#
+# UCC applies these to intrinsics / distortion / poses. Distortion coefficients
+# are clamped to [-max_abs_distortion, +max_abs_distortion] per coeff (special
+# case: radial_poly_cam may use a larger effective bound internally).
+#
+# Ceres string fields must match Ceres StringTo* parsers exactly (e.g. DENSE_SCHUR).
+# Full enum discussion: docs/ceres_solver_options.md and Ceres documentation.
+#
+solver:
+  # Maximum Ceres minimizer iterations (max_num_iterations).
+  max_iterations: 500
+  # Use Huber loss on reprojection residuals (disabled for DoE single-frame path in code).
+  robust_loss: 1
+  # Huber scale in pixels (residual units).
+  robust_loss_scale: 1
+  # Lower bound on fx, fy during optimization.
+  min_focal: 1
+  # Upper bound on fx, fy.
+  max_focal: 100000
+  # Absolute value bound on camera skew K[0,1].
+  max_abs_skew: 200
+  # Absolute bound on each forward distortion coefficient (model-dependent).
+  max_abs_distortion: 2
+  # Second pass: drop points above a percentile of per-point error, then re-solve.
+  outlier_rejection: 1
+  # Fraction in (0,1] — e.g. 0.9 keeps points below the 90th percentile error.
+  outlier_percentile: 0.9
+  # Minimum pixel threshold when combining with percentile cut.
+  outlier_threshold_floor_px: 2.5
+
+  # --- Ceres: linear solver & Schur structure ---
+  # Dense/sparse Schur complement strategy for BA-style problems.
+  ceres_linear_solver_type: DENSE_SCHUR
+  # LEVENBERG_MARQUARDT or DOGLEG (trust region algorithm).
+  ceres_trust_region_strategy_type: LEVENBERG_MARQUARDT
+  # TRUST_REGION or LINE_SEARCH (overall minimizer family).
+  ceres_minimizer_type: TRUST_REGION
+  # LBFGS, STEEPEST_DESCENT, NONLINEAR_CONJUGATE_GRADIENT, BFGS (line-search mode).
+  ceres_line_search_direction_type: LBFGS
+  # WOLFE, ARMIJO (line search type).
+  ceres_line_search_type: WOLFE
+  # Fletcher–Reeves, Polak–Ribiere, etc. (nonlinear CG).
+  ceres_nonlinear_conjugate_gradient_type: FLETCHER_REEVES
+  # LBFGS history size.
+  ceres_max_lbfgs_rank: 20
+  # BFGS diagonal scaling heuristic.
+  ceres_use_approximate_eigenvalue_bfgs_scaling: 0
+  # CUBIC or BISECTION line search interpolation.
+  ceres_line_search_interpolation_type: CUBIC
+  # Minimum step in line search.
+  ceres_min_line_search_step_size: 1e-09
+  # Armijo / Wolfe sufficient decrease parameter.
+  ceres_line_search_sufficient_function_decrease: 0.0001
+  # Bracket contraction factor (max).
+  ceres_max_line_search_step_contraction: 0.001
+  # Bracket contraction factor (min).
+  ceres_min_line_search_step_contraction: 0.6
+  # Max backtracking iterations in line search.
+  ceres_max_num_line_search_step_size_iterations: 20
+  # Restarts for L-BFGS direction.
+  ceres_max_num_line_search_direction_restarts: 5
+  # Strong Wolfe curvature condition.
+  ceres_line_search_sufficient_curvature_decrease: 0.9
+  # Step expansion upper factor.
+  ceres_max_line_search_step_expansion: 10
+  # TRADITIONAL_DOGLEG or SUBSPACE_DOGLEG (if using dogleg TR).
+  ceres_dogleg_type: TRADITIONAL_DOGLEG
+  # Allow non-monotone objective (trust region).
+  ceres_use_nonmonotonic_steps: 0
+  # Consecutive non-monotone steps allowed.
+  ceres_max_consecutive_nonmonotonic_steps: 5
+
+  # --- Ceres: time, threads, stopping tolerances ---
+  # Wall-clock cap for the whole solve (seconds).
+  ceres_max_solver_time_in_seconds: 1e+09
+  # Worker threads for Ceres; <= 0 means hardware_concurrency (min 1) when wiring.
+  ceres_num_threads: 1
+  # Stop when relative cost change below this (if other criteria not met).
+  ceres_function_tolerance: 1e-06
+  # Stop when gradient norm criterion satisfied.
+  ceres_gradient_tolerance: 1e-10
+  # Stop when parameter step norm criterion satisfied.
+  ceres_parameter_tolerance: 1e-08
+
+  # --- Ceres: trust-region radii (Levenberg–Marquardt) ---
+  ceres_initial_trust_region_radius: 10000
+  ceres_max_trust_region_radius: 1e+16
+  ceres_min_trust_region_radius: 1e-32
+  # Minimum predicted reduction to accept a step.
+  ceres_min_relative_decrease: 0.001
+  # Damping diagonal clamps for LM.
+  ceres_min_lm_diagonal: 1e-06
+  ceres_max_lm_diagonal: 1e+32
+  # Abort after this many invalid TR steps in a row.
+  ceres_max_num_consecutive_invalid_steps: 5
+
+  # --- Ceres: preconditioning & linear algebra backends ---
+  ceres_preconditioner_type: JACOBI
+  ceres_visibility_clustering_type: CANONICAL_VIEWS
+  # Leave empty to use Ceres compile-time default for dense factorization library.
+  ceres_dense_linear_algebra_library_type: ""
+  # Leave empty for sparse backend default.
+  ceres_sparse_linear_algebra_library_type: ""
+  # AMD, NATURAL, etc. — variable ordering for sparse solves.
+  ceres_linear_solver_ordering_type: AMD
+  # Use explicit Schur complement matrix (advanced).
+  ceres_use_explicit_schur_complement: 0
+  ceres_dynamic_sparsity: 0
+  ceres_use_mixed_precision_solves: 0
+  # Iterative refinement rounds for linear solves.
+  ceres_max_num_refinement_iterations: 0
+  ceres_min_linear_solver_iterations: 0
+  ceres_max_linear_solver_iterations: 500
+
+  # --- Ceres: SPSE / inner iterations (advanced) ---
+  ceres_max_num_spse_iterations: 5
+  ceres_use_spse_initialization: 0
+  ceres_spse_tolerance: 0.1
+  ceres_eta: 0.1
+  ceres_jacobi_scaling: 1
+  ceres_use_inner_iterations: 0
+  ceres_inner_iteration_tolerance: 0.001
+
+  # --- Ceres: logging & debugging ---
+  # SILENT, PER_MINIMIZER_ITERATION, etc.
+  ceres_logging_type: PER_MINIMIZER_ITERATION
+  # Print Ceres progress lines to stdout.
+  ceres_minimizer_progress_to_stdout: 0
+  # Finite-difference gradient check (expensive).
+  ceres_check_gradients: 0
+  ceres_gradient_check_relative_precision: 1e-08
+  ceres_gradient_check_numeric_derivative_relative_step_size: 1e-06
+  # Comma-separated iteration indices to dump trust-region subproblems; empty = off.
+  ceres_trust_region_problem_dump_iterations: ""
+  ceres_trust_region_problem_dump_directory: "/tmp"
+  # TEXTFILE or CONSOLE.
+  ceres_trust_region_problem_dump_format_type: TEXTFILE
+
+# ---------------------------------------------------------------------------
+# pipeline — logging, detection parallelism, optional frame quality gates
+# ---------------------------------------------------------------------------
+pipeline:
+  # Log level for calib::core logging: trace, debug, info, warn, error, off.
+  log_level: info
+  # 1 = verbose logs plus extra outputs (viz under outputs/viz, summaries, profiles).
+  debug: 0
+  # Per-frame detection timeout in milliseconds (worker pool).
+  detection_timeout_ms: 5000
+  # Run detection on multiple images in parallel when possible.
+  parallel_detections: 1
+  # Thread pool size for parallel detection; 0 = automatic.
+  detect_workers: 8
+  # Cache decoded images to decoded_frame_cache_dir to speed repeated runs.
+  cache_decoded_frames: 0
+  # Directory for frame cache PNGs when cache_decoded_frames is 1.
+  decoded_frame_cache_dir: ".cache/decoded_frames"
+
+  # Per-frame quality gates (evaluated on grayscale before detectors). Use 0 or
+  # negative sentinels to disable a check (see FrameQualitySettings in Types.hpp).
+  frame_quality:
+    # Minimum mean squared Laplacian (sharpness). 0 = disabled.
+    min_laplacian_variance: 0
+    # Minimum mean luma [0,255]. < 0 = no minimum.
+    min_mean_luma: -1
+    # Maximum mean luma; > 255 or < 0 = no maximum.
+    max_mean_luma: -1
+    # Apply CLAHE to grayscale before detection (coordinates with circular target internal CLAHE).
+    clahe_enabled: 0
+    # CLAHE clip limit.
+    clahe_clip_limit: 2
+    # CLAHE tile size in pixels (must be >= 2 for validation).
+    clahe_tile_size: 8
+
+  # Checkerboard-only filters after a full grid is found. 0 = disabled.
+  checkerboard:
+    # Reject boards where any cell corner deviates more than this from 90°.
+    max_quad_angle_deviation_deg: 0
+    # Reject if longest/shortest side ratio in a quad exceeds this (e.g. 1.3).
+    max_side_length_ratio: 0
+    # Reject if homography RMS fit of the grid exceeds this (pixels).
+    max_homography_rms_px: 0
+
+# =============================================================================
+# Legacy flat keys (optional) — still read from file root for old experiment files
+# =============================================================================
+# Same names as nested keys but without sections: images_dir, image_input,
+# target_config, target, camera_model, solver, eeprom_layout, rows, cols,
+# square_size, max_iterations, detection_timeout_ms, detect_workers,
+# pipeline.* equivalents, robust_loss, outlier_*, ceres_* (all Ceres fields),
+# debug, parallel_detections, cache_decoded_frames, etc.
+# Nested maps override these when both exist.

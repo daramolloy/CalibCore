@@ -1,0 +1,17 @@
+# Same as tune_experiment_checkerboard_6x8.yaml but with radial polynomial camera model.
+# Optuna: use --trials N (e.g. 500). Progress bar: Optuna tqdm (needs a TTY; use `python -u`).
+
+target: checkerboard
+camera_model: radial_poly_cam
+solver: ceres
+eeprom_layout: basic_v1
+rows: 6
+cols: 8
+square_size: 0.025
+
+cameras: []
+
+frozen_hyperparams:
+  detection_timeout_ms: 120000
+  parallel_detections: true
+  detect_workers: 8

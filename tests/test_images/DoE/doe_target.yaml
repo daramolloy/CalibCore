@@ -1,0 +1,6 @@
+%YAML:1.0
+---
+doe:
+  lambda_um: 0.6328
+  period_x_um: 43.9
+  period_y_um: 43.9

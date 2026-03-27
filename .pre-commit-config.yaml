@@ -1,0 +1,26 @@
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.11.13
+    hooks:
+      - id: ruff
+        name: ruff (Python lint)
+        args: [--fix]
+        files: \.py$
+      - id: ruff-format
+        name: ruff-format (Python format)
+        files: \.py$
+
+  - repo: local
+    hooks:
+      - id: clang-format-cpp
+        name: clang-format (C/C++)
+        entry: bash scripts/precommit/clang_format.sh
+        language: system
+        pass_filenames: true
+        files: \.(c|cc|cpp|cxx|h|hh|hpp|hxx)$
+      - id: clang-tidy-cpp
+        name: clang-tidy (C/C++)
+        entry: bash scripts/precommit/clang_tidy.sh
+        language: system
+        pass_filenames: true
+        files: \.(c|cc|cpp|cxx|h|hh|hpp|hxx)$

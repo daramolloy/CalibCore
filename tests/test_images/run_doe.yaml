@@ -1,0 +1,62 @@
+%YAML:1.0
+---
+# DoE diffraction target — single image per run.
+#
+# Physics lives under target_geometry.doe (µm). Optional paths.target_config can supply the
+# same keys; values in this run file win when both are set.
+#
+# From repo root:
+#   CalibCore --config tests/test_images/run_doe.yaml --image tests/test_images/DoE/simulate_model1.png
+#
+# Full option reference: configs/calibration_run_config_reference.yaml
+
+config_version: 1
+mode: single
+
+modules:
+  target: doe
+  camera_model: radial_poly_cam
+  solver: ceres
+  eeprom_layout: basic_v1
+
+paths:
+  image_input: file
+  target_config: ""
+
+target_geometry:
+  doe:
+    lambda_um: 0.6328
+    period_x_um: 43.9
+    period_y_um: 43.9
+
+solver:
+  max_iterations: 500
+  robust_loss: 0
+  robust_loss_scale: 1
+  min_focal: 1
+  max_focal: 100000
+  max_abs_skew: 200
+  max_abs_distortion: 8
+  outlier_rejection: 0
+  outlier_percentile: 0.9
+  outlier_threshold_floor_px: 2.5
+
+pipeline:
+  log_level: info
+  debug: 0
+  detection_timeout_ms: 5000
+  parallel_detections: 1
+  detect_workers: 8
+  cache_decoded_frames: 0
+  decoded_frame_cache_dir: ".cache/decoded_frames"
+  frame_quality:
+    min_laplacian_variance: 0
+    min_mean_luma: -1
+    max_mean_luma: -1
+    clahe_enabled: 0
+    clahe_clip_limit: 2
+    clahe_tile_size: 8
+  checkerboard:
+    max_quad_angle_deviation_deg: 0
+    max_side_length_ratio: 0
+    max_homography_rms_px: 0

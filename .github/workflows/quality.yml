@@ -1,0 +1,90 @@
+name: Quality
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  pre-commit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build cmake clang-format clang-tidy libopencv-dev libceres-dev libgtest-dev
+          python -m pip install --upgrade pip
+          pip install pre-commit
+
+      - name: Configure for compile_commands
+        run: cmake --preset default
+
+      - name: Run pre-commit hooks
+        run: pre-commit run --all-files --show-diff-on-failure
+
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build cmake g++ libopencv-dev libceres-dev libgtest-dev
+
+      - name: Configure
+        run: cmake --preset default
+
+      - name: Build
+        run: cmake --build --preset default --parallel
+
+      - name: Test
+        run: ctest --preset default --output-on-failure
+
+      - name: App integration (CalibCore)
+        run: bash tests/app_integration_tests.sh build/default/CalibCore
+
+  clang-tidy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build cmake clang-tidy libopencv-dev libceres-dev libgtest-dev
+
+      - name: Configure (clang-tidy)
+        run: cmake --preset analyze
+
+      - name: Build (clang-tidy active)
+        run: cmake --build --preset analyze --parallel
+
+  sanitizers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build cmake g++ libopencv-dev libceres-dev libgtest-dev
+
+      - name: Configure (ASan/UBSan)
+        run: cmake --preset asan-ubsan
+
+      - name: Build (ASan/UBSan)
+        run: cmake --build --preset asan-ubsan --parallel
+
+      - name: Test (ASan/UBSan)
+        env:
+          ASAN_OPTIONS: detect_leaks=1:strict_string_checks=1:check_initialization_order=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: ctest --preset asan-ubsan --output-on-failure

@@ -1,0 +1,20 @@
+# Optuna experiment: tests/test_images/Checkerboard (6×8 inner corners, not 6×9).
+# Pass image dirs via repeated --camera-images-dir (this file may omit cameras:).
+#
+# Large phone-camera PNGs need a longer detection timeout; frozen here so Optuna only
+# explores solver / Ceres settings.
+
+target: checkerboard
+camera_model: pinhole_radtan_dual
+solver: ceres
+eeprom_layout: basic_v1
+rows: 6
+cols: 8
+square_size: 0.025
+
+cameras: []
+
+frozen_hyperparams:
+  detection_timeout_ms: 120000
+  parallel_detections: true
+  detect_workers: 8

@@ -1,0 +1,2 @@
+# Shell hooks and tests must use LF (avoid bash\r on Linux/CI)
+*.sh text eol=lf

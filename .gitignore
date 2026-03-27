@@ -1,0 +1,56 @@
+# CMake / build outputs
+build/
+build-*/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+compile_commands.json
+CTestTestfile.cmake
+Testing/
+
+# Ninja
+.ninja_deps
+.ninja_log
+build.ninja
+
+# IDE / editor
+.vscode/
+.idea/
+
+# NTFS / browser download sidecar files (common under WSL)
+*Zone.Identifier
+
+# Python tooling
+__pycache__/
+*.py[cod]
+.Python
+*.egg-info/
+.eggs/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.cache/
+
+# Virtual environments (local)
+.venv/
+venv/
+
+# Large synthetic calibration image packs (regenerate with scripts/generate_calibration_images_from_gt_csv.py)
+tests/test_images/synthetic/calibration_images/
+
+# Benchmark / application run outputs (repo root & tests)
+outputs/
+/calibration_summary.html
+/calibration_summary.md
+/calibration_viz/
+/calibration_viz_*/
+/calibration_*.bin
+/calibration_*.json
+/calibration_*.png
+/calibration_*.csv
+tests/calibration_summary.html
+tests/calibration_summary.md
+
+# Ignore all PNG files
+*.png

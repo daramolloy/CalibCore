@@ -1,0 +1,59 @@
+%YAML:1.0
+---
+# Sample run for tests/test_images/Checkerboard (inner corners 6×9, 25 mm squares).
+# From repo root:
+#   CalibCore --config tests/test_images/run_checkerboard.yaml --image tests/test_images/Checkerboard
+#
+# Full option reference: configs/calibration_run_config_reference.yaml
+
+config_version: 1
+mode: single
+
+modules:
+  target: checkerboard
+  camera_model: pinhole_radtan_dual
+  solver: ceres
+  eeprom_layout: basic_v1
+
+paths:
+  image_input: directory
+  target_config: ""
+
+target_geometry:
+  planar:
+    rows: 6
+    cols: 8
+    square_size: 0.025
+
+solver:
+  max_iterations: 500
+  robust_loss: 1
+  robust_loss_scale: 1
+  min_focal: 1
+  max_focal: 100000
+  max_abs_skew: 200
+  max_abs_distortion: 2
+  outlier_rejection: 1
+  outlier_percentile: 0.9
+  outlier_threshold_floor_px: 2.5
+
+pipeline:
+  log_level: info
+  debug: 0
+  # Per-frame ceiling; a frame that exceeds this is skipped (others still used).
+  detection_timeout_ms: 30000
+  parallel_detections: 1
+  detect_workers: 8
+  cache_decoded_frames: 0
+  decoded_frame_cache_dir: ".cache/decoded_frames"
+  frame_quality:
+    min_laplacian_variance: 0
+    min_mean_luma: -1
+    max_mean_luma: -1
+    clahe_enabled: 0
+    clahe_clip_limit: 2
+    clahe_tile_size: 8
+  checkerboard:
+    max_quad_angle_deviation_deg: 0
+    max_side_length_ratio: 0
+    max_homography_rms_px: 0

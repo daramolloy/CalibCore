@@ -1,0 +1,43 @@
+# Example experiment file for scripts/tune_calibration_hyperparams.py
+# Copy and set cameras[].images_dir to absolute paths (same target geometry for all cameras).
+
+target: checkerboard
+camera_model: pinhole_radtan_dual
+solver: ceres
+eeprom_layout: basic_v1
+rows: 6
+cols: 9
+square_size: 0.025
+# target_config: /abs/path/to/target_geometry.yaml  # optional OpenCV YAML
+
+# Camera folders: list them here, or omit and pass repeated --camera-images-dir
+# (which replaces this list).
+cameras:
+  - name: cam0
+    images_dir: /abs/path/to/camera0/images
+  - name: cam1
+    images_dir: /abs/path/to/camera1/images
+
+# Physically grounded (rows/cols/square_size, target geometry in target_config) is never
+# optimized. By default Optuna searches solver + Ceres + frame-quality / checkerboard;
+# each trial writes optuna_run_config.yaml and runs CalibCore --config (see script).
+# detection timeout / parallelism / workers stay at defaults unless tuned/frozen.
+
+# Optional: fix hyperparameters (removed from the search space). Every tunable key must be
+# tuned, frozen, or covered by built-in pipeline defaults.
+# frozen_hyperparams:
+#   max_iterations: 600
+#   robust_loss: true
+
+# Optional: override or disable individual tuned dimensions.
+# Use an empty mapping for a key to remove it from the default search space (then freeze it).
+# search_space:
+#   max_iterations:
+#     type: int
+#     low: 200
+#     high: 1200
+
+# Optional: pass through static argv-compatible flags (see script docstring).
+# fixed_app_args:
+#   cache_decoded_frames: true
+#   decoded_frame_cache_dir: .cache/decoded_frames
