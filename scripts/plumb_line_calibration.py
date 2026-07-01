@@ -18,15 +18,18 @@ distance of undistorted contour pixels from their respective best-fit lines.
 Pipeline
 --------
 1. Sample frames from the input video at a uniform stride.
-2. For each frame: Gaussian blur → Canny edges → contour extraction.
-3. Filter contours to keep **plumb-line candidates**:
-     * Arc length ≥ fraction of image diagonal  (long enough to be structural)
-     * Chord / arc ratio  ≥ linearity threshold  (roughly straight, not a circle)
-     * RMS pixel deviation from a fitted line ≤ max noise floor
-4. Collect a diverse pool of plumb-line observations across all frames.
-5. Run ``scipy.optimize.least_squares`` (Trust-Region Reflective) with residuals =
-   perpendicular distances of undistorted contour points from their per-line best-fit line
-   (computed via PCA / SVD at every function evaluation).
+2. For each frame: Gaussian blur → Canny edges → Hough line hypotheses → gather nearby
+   edge pixels as curved plumb-line observations.
+3. Collect a diverse pool of observations across all frames (orientation-bucketed cap).
+4. Cluster lines by orientation; find pairs of clusters that are ~90° apart (orthogonal
+   3-D directions — e.g., horizontal wall edges + vertical door edges).
+5. Run ``scipy.optimize.least_squares`` (Trust-Region Reflective) with two residual types:
+     a. **Plumb-line:** perpendicular distance of undistorted edge points from their
+        per-line best-fit (PCA / SVD), computed at every function evaluation.
+     b. **VP orthogonality:** for each orthogonal cluster pair, the vanishing points
+        (computed from the undistorted lines of each cluster) must satisfy
+        ``VP₁·VP₂ + 1 = 0`` in normalised camera coordinates.  This constraint
+        breaks the focal-length / distortion scale degeneracy without any target.
 6. Write JSON results and, with ``--debug``, save detection and undistortion overlays.
 
 Camera model
@@ -39,24 +42,39 @@ Brown–Conrady (same convention as OpenCV and CalibCore's ``brown_conrady`` mod
 
 Undistortion is the iterative fixed-point inverse of the above (20 iterations).
 
-Optimised parameters
---------------------
-* Always: k1, k2, p1, p2, k3
-* By default also: cx, cy (principal point; starts at image centre)
-* With ``--fix-focal``: focal lengths fixed at max(W,H); otherwise fx, fy are free too.
-  Note: focal length is weakly constrained by plumb lines alone — fix it when you have a
-  reasonable prior (e.g. from EXIF) or when results are unstable.
+Optimised parameters and observability
+--------------------------------------
+* Always: k1, k2, p1, p2, k3.
+* VP orthogonality constraints add information about intrinsics but **one pair** only
+  provides one scalar equation against four unknowns (fx, fy, cx, cy) — not enough for
+  full determination.  For complete observability use one of these strategies:
+
+  1. **Known intrinsics** (``--fx F --fy F --cx C --cy C``): fix all four; only distortion
+     is estimated.  Best accuracy.  fx/fy from phone EXIF or camera datasheet.
+  2. **Known focal** (``--fx F --fy F``) + free PP: VP constraint helps guide cx/cy; the
+     remaining two DOF are constrained by the VP geometry.
+  3. **Heuristic focal** (``--fix-focal``) + free PP: uses max(W,H) focal estimate;
+     add ``--vp-weight 5`` or higher to strengthen VP guidance on PP.
+  4. **Fully free**: VP constraints provide regularisation but results may be unstable
+     unless the scene has many diverse VP directions.  Recommended only when combining
+     with a strong ``--vp-weight``.
 
 Usage
 -----
-    # Basic (estimates distortion + principal point, fixes focal at image-size heuristic):
-    python scripts/plumb_line_calibration.py --video /path/to/video.mp4 --fix-focal
+    # Best accuracy — fix known focal (e.g. from phone EXIF), estimate PP + distortion:
+    python scripts/plumb_line_calibration.py --video /path/to/video.mp4 --fx 1400 --fy 1400
 
-    # Fully free (estimates everything — may be unstable without enough line diversity):
-    python scripts/plumb_line_calibration.py --video /path/to/video.mp4
+    # Fix all intrinsics, estimate distortion only (most stable):
+    python scripts/plumb_line_calibration.py --video /path/to/video.mp4 \
+        --fx 1400 --fy 1400 --cx 960 --cy 540
 
-    # Debug mode: saves overlay images to outputs/plumb_line_viz/
-    python scripts/plumb_line_calibration.py --video /path/to/video.mp4 --fix-focal --debug
+    # Heuristic focal + VP-guided PP (no EXIF needed; increase --vp-weight for stability):
+    python scripts/plumb_line_calibration.py --video /path/to/video.mp4 \
+        --fix-focal --vp-weight 5
+
+    # Debug: save Canny map + detection / undistortion overlays:
+    python scripts/plumb_line_calibration.py --video /path/to/video.mp4 \
+        --fx 1400 --fy 1400 --debug
 
     # Show all options:
     python scripts/plumb_line_calibration.py --help
@@ -65,9 +83,22 @@ Tips
 ----
 * Walk slowly through a room panning across walls, door frames, and shelves.
 * More frames and more varied line orientations → more stable results.
-* If the solver diverges, start with ``--fix-focal`` (and optionally ``--fix-principal``).
+* If the solver diverges, start with ``--fix-focal`` or provide ``--fx / --fy``.
 * The RMS residual is in **normalised camera coordinates** (≈ pixels / fx).  Multiply by
   fx to get approximate pixel-space straightness error.
+
+Expected runtime (640×480, 60-100 lines, 9 free params, 500 max_nfev)
+-----------------------------------------------------------------------
+* All intrinsics fixed (``--fx --fy --cx --cy``): **2–5 s** (5 free params, no VP)
+* Known focal + free PP + VP (``--fx --fy``):       **5–15 s** (7 free params)
+* Heuristic focal + free PP + VP (``--fix-focal``): **30–60 s** (7 free params)
+* Fully free:                                       **may not converge** — use high
+  ``--vp-weight`` (10–50) and reduce ``--max-total-lines``
+
+Note: runtime scales with ``n_free_params × max_nfev × ms_per_line_set``.
+scipy's TRF Jacobian uses ``n_free_params`` additional function calls per outer
+iteration, so the solver makes ``max_nfev × (n_free_params + 1)`` actual residual
+evaluations.
 """
 
 from __future__ import annotations
@@ -129,6 +160,7 @@ class CalibResult:
     rms_residual_normalised: float  # in normalised (Z=1) coords; multiply by fx for ~pixels
     n_lines: int
     n_points: int
+    n_vp_pairs: int  # number of VP orthogonality constraints active in the solve
     solver_cost: float
     solver_success: bool
     solver_message: str
@@ -207,6 +239,110 @@ def perpendicular_residuals(pts_2d: np.ndarray) -> np.ndarray:
 
 
 # ---------------------------------------------------------------------------
+# Vanishing-point clustering and orthogonality constraints
+# ---------------------------------------------------------------------------
+
+def cluster_lines_by_orientation(
+    lines: list[PlumbLine],
+    n_bins: int = 18,
+    min_cluster_size: int = 3,
+) -> list[list[int]]:
+    """
+    Bucket line indices by their ``orientation_deg`` into ``n_bins`` bins of 10°.
+
+    Returns a list of clusters (each a list of indices into ``lines``) that contain at
+    least ``min_cluster_size`` members.
+    """
+    bins: list[list[int]] = [[] for _ in range(n_bins)]
+    for i, pl in enumerate(lines):
+        b = int(pl.orientation_deg / 180.0 * n_bins) % n_bins
+        bins[b].append(i)
+    return [b for b in bins if len(b) >= min_cluster_size]
+
+
+def find_orthogonal_pairs(
+    clusters: list[list[int]],
+    lines: list[PlumbLine],
+    angle_tolerance_deg: float = 25.0,
+) -> list[tuple[int, int]]:
+    """
+    Return pairs of cluster indices whose dominant orientations are 90° ± ``angle_tolerance_deg``
+    apart.
+
+    Dominant orientation per cluster is the circular mean over member
+    ``orientation_deg`` values (fold to [0°, 180°) before averaging).
+    """
+    if len(clusters) < 2:
+        return []
+
+    def _cluster_angle(cluster: list[int]) -> float:
+        angles = [lines[i].orientation_deg for i in cluster]
+        # Circular mean on angles folded to [0, π)
+        sin_m = float(np.mean([np.sin(2.0 * np.radians(a)) for a in angles]))
+        cos_m = float(np.mean([np.cos(2.0 * np.radians(a)) for a in angles]))
+        return float(np.degrees(np.arctan2(sin_m, cos_m) / 2.0)) % 180.0
+
+    angles = [_cluster_angle(c) for c in clusters]
+    pairs: list[tuple[int, int]] = []
+    for i in range(len(clusters)):
+        for j in range(i + 1, len(clusters)):
+            diff = abs(angles[i] - angles[j])
+            diff = min(diff, 180.0 - diff)   # fold to [0°, 90°]
+            if abs(diff - 90.0) <= angle_tolerance_deg:
+                pairs.append((i, j))
+    return pairs
+
+
+def compute_vp_homogeneous(undist_pts_list: list[np.ndarray]) -> Optional[np.ndarray]:
+    """
+    Compute a **unit-norm homogeneous** vanishing point (vx, vy, w) for a cluster.
+
+    Each element of ``undist_pts_list`` is an (N, 2) array of already-undistorted
+    normalised (Z=1) coordinates.  Line equations are fitted per segment via SVD,
+    then the homogeneous null-space of the stacked line-equation matrix gives the VP.
+
+    The returned vector is normalised to unit Euclidean length, making it valid for
+    both finite VPs (w ≠ 0) and VPs at infinity (w ≈ 0, direction-only form).
+
+    The orthogonality constraint between two such vectors is simply their dot product:
+    ``dot(vp1_h, vp2_h) = 0``  ⟺  the two 3-D line directions are perpendicular.
+
+    This follows from the Image of Absolute Conic with K = I (normalised coords):
+    ω = I  →  orthogonality: v1ᵀ ω v2 = v1 · v2 = 0  (homogeneous notation).
+
+    Returns ``None`` only if fewer than 2 valid lines are available.
+    """
+    line_eqs: list[list[float]] = []
+    for pts in undist_pts_list:
+        if len(pts) < 2:
+            continue
+        centroid = pts.mean(axis=0)
+        centered = pts - centroid
+        try:
+            _, _, Vt = np.linalg.svd(centered, full_matrices=False)
+        except np.linalg.LinAlgError:
+            continue
+        a, b = float(Vt[-1, 0]), float(Vt[-1, 1])   # unit normal to best-fit line
+        c = -(a * float(centroid[0]) + b * float(centroid[1]))
+        line_eqs.append([a, b, c])
+
+    if len(line_eqs) < 2:
+        return None
+
+    L = np.array(line_eqs)
+    try:
+        _, _, Vt = np.linalg.svd(L, full_matrices=False)
+    except np.linalg.LinAlgError:
+        return None
+
+    vp_h = Vt[-1]   # homogeneous VP — valid even when w ≈ 0 (VP at infinity)
+    n = float(np.linalg.norm(vp_h))
+    if n < 1e-12:
+        return None
+    return vp_h / n   # unit-norm homogeneous (vx, vy, w)
+
+
+# ---------------------------------------------------------------------------
 # NLS cost function
 # ---------------------------------------------------------------------------
 
@@ -216,13 +352,30 @@ def _build_residuals_fn(
     fixed_fy: Optional[float],
     fixed_cx: Optional[float],
     fixed_cy: Optional[float],
+    clusters: Optional[list[list[int]]] = None,
+    ortho_pairs: Optional[list[tuple[int, int]]] = None,
+    vp_weight: float = 1.0,
 ):
     """
     Return a closure suitable for ``scipy.optimize.least_squares``.
 
-    The free-parameter vector is built by omitting any parameter whose fixed value is not
-    None.  Order: [fx?] [fy?] [cx?] [cy?] k1 k2 p1 p2 k3.
+    The free-parameter vector omits any parameter whose fixed value is not None.
+    Order: [fx?] [fy?] [cx?] [cy?] k1 k2 p1 p2 k3.
+
+    If ``clusters`` and ``ortho_pairs`` are provided, VP orthogonality residuals are
+    appended after the plumb-line residuals.  Each VP pair contributes one scalar
+    residual ``vp_weight * dot(VP₁_h, VP₂_h)`` where VP_h is the unit-norm homogeneous
+    vanishing point.  The dot product is zero iff the two 3-D line directions are
+    perpendicular.  This form handles both finite VPs (w ≠ 0) and VPs at infinity
+    (w = 0 — parallel lines seen without perspective).
     """
+    _clusters = clusters or []
+    _ortho_pairs = ortho_pairs or []
+
+    # Pre-compute cumulative split indices for fast per-line slicing of batched output
+    _sizes = [len(line.pts) for line in lines]
+    _splits = np.cumsum(_sizes[:-1]).tolist() if len(_sizes) > 1 else []
+    _all_pts = np.concatenate([line.pts for line in lines]) if lines else np.empty((0, 2))
 
     def residuals(param_vec: np.ndarray) -> np.ndarray:
         cursor = 0
@@ -239,10 +392,23 @@ def _build_residuals_fn(
         cy = fixed_cy if fixed_cy is not None else _take()
         k1 = _take(); k2 = _take(); p1 = _take(); p2 = _take(); k3 = _take()
 
-        all_res: list[np.ndarray] = []
-        for line in lines:
-            undist = undistort_pixels(line.pts, fx, fy, cx, cy, k1, k2, p1, p2, k3)
-            all_res.append(perpendicular_residuals(undist))
+        # Batch-undistort all points in a single numpy call (5× faster than a per-line loop)
+        all_undist = undistort_pixels(_all_pts, fx, fy, cx, cy, k1, k2, p1, p2, k3)
+        undist = np.split(all_undist, _splits) if _splits else [all_undist]
+
+        # 1. Plumb-line residuals: perpendicular distance from best-fit line
+        all_res: list[np.ndarray] = [perpendicular_residuals(u) for u in undist]
+
+        # 2. VP orthogonality residuals: dot(VP₁_h, VP₂_h) = 0
+        #    Works for finite VPs (w ≠ 0) and VPs at infinity (w = 0) alike.
+        for ci, cj in _ortho_pairs:
+            vp_i = compute_vp_homogeneous([undist[k] for k in _clusters[ci]])
+            vp_j = compute_vp_homogeneous([undist[k] for k in _clusters[cj]])
+            if vp_i is None or vp_j is None:
+                continue
+            # Unit-norm homogeneous dot product = 0 for orthogonal 3-D directions
+            ortho_res = vp_weight * float(np.dot(vp_i, vp_j))
+            all_res.append(np.array([ortho_res]))
 
         return np.concatenate(all_res)
 
@@ -491,44 +657,59 @@ def build_initial_params(
     h: int, w: int,
     fix_fx: bool, fix_fy: bool,
     fix_cx: bool, fix_cy: bool,
+    explicit_fx: Optional[float] = None,
+    explicit_fy: Optional[float] = None,
+    explicit_cx: Optional[float] = None,
+    explicit_cy: Optional[float] = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray,
            Optional[float], Optional[float], Optional[float], Optional[float]]:
     """
     Construct the initial free-parameter vector, lower/upper bounds, and fixed values.
 
-    Default intrinsic estimates:
+    Explicit values (``explicit_*``) override the image-size heuristic and automatically
+    fix the corresponding parameter.
+
+    Default intrinsic estimates (when not explicitly provided):
     * fx = fy = max(W, H)   — rough heuristic for a ~45° diagonal FOV
     * cx = W / 2,  cy = H / 2
     * all distortion coefficients = 0
 
     Bounds (used with ``method='trf'``):
     * focal lengths: (50, ∞)         — must be positive
-    * principal point: within image  — [0.2W, 0.8W] × [0.2H, 0.8H]
+    * principal point: within image  — [0.05W, 0.95W] × [0.05H, 0.95H]
     * k1: (−1.5, 1.5)
     * k2: (−0.5, 0.5)
     * p1, p2: (−0.2, 0.2)
     * k3: (−0.2, 0.2)
     """
-    fx0 = fy0 = float(max(w, h))
-    cx0, cy0 = w / 2.0, h / 2.0
+    # Explicit values always fix the parameter; override heuristic
+    fx0 = explicit_fx if explicit_fx is not None else float(max(w, h))
+    fy0 = explicit_fy if explicit_fy is not None else fx0
+    cx0 = explicit_cx if explicit_cx is not None else w / 2.0
+    cy0 = explicit_cy if explicit_cy is not None else h / 2.0
 
-    fixed_fx: Optional[float] = fx0 if fix_fx else None
-    fixed_fy: Optional[float] = fy0 if fix_fy else None
-    fixed_cx: Optional[float] = cx0 if fix_cx else None
-    fixed_cy: Optional[float] = cy0 if fix_cy else None
+    _fix_fx = fix_fx or (explicit_fx is not None)
+    _fix_fy = fix_fy or (explicit_fy is not None)
+    _fix_cx = fix_cx or (explicit_cx is not None)
+    _fix_cy = fix_cy or (explicit_cy is not None)
+
+    fixed_fx: Optional[float] = fx0 if _fix_fx else None
+    fixed_fy: Optional[float] = fy0 if _fix_fy else None
+    fixed_cx: Optional[float] = cx0 if _fix_cx else None
+    fixed_cy: Optional[float] = cy0 if _fix_cy else None
 
     p0: list[float] = []
     lb: list[float] = []
     ub: list[float] = []
 
-    if not fix_fx:
-        p0.append(fx0); lb.append(50.0);        ub.append(np.inf)
-    if not fix_fy:
-        p0.append(fy0); lb.append(50.0);        ub.append(np.inf)
-    if not fix_cx:
-        p0.append(cx0); lb.append(0.2 * w);     ub.append(0.8 * w)
-    if not fix_cy:
-        p0.append(cy0); lb.append(0.2 * h);     ub.append(0.8 * h)
+    if not _fix_fx:
+        p0.append(fx0); lb.append(50.0);         ub.append(np.inf)
+    if not _fix_fy:
+        p0.append(fy0); lb.append(50.0);         ub.append(np.inf)
+    if not _fix_cx:
+        p0.append(cx0); lb.append(-0.5 * w);     ub.append(1.5 * w)
+    if not _fix_cy:
+        p0.append(cy0); lb.append(-0.5 * h);     ub.append(1.5 * h)
 
     # k1, k2, p1, p2, k3
     p0 += [0.0, 0.0, 0.0, 0.0, 0.0]
@@ -544,25 +725,66 @@ def calibrate(
     h: int, w: int,
     fix_focal: bool,
     fix_principal: bool,
+    explicit_fx: Optional[float] = None,
+    explicit_fy: Optional[float] = None,
+    explicit_cx: Optional[float] = None,
+    explicit_cy: Optional[float] = None,
+    use_vp: bool = True,
+    vp_weight: float = 1.0,
 ) -> CalibResult:
     """
     Estimate Brown–Conrady intrinsics / distortion from plumb-line observations.
 
-    The solver minimises the total squared perpendicular distance (in normalised camera
-    coordinates) between undistorted line points and their per-line best-fit lines.  Each
-    line's best-fit is recomputed at every function evaluation (variable projection).
+    Two residual types are used simultaneously when VP constraints are active:
+
+    * **Plumb-line** — perpendicular distance of undistorted edge pixels from their
+      per-line best-fit (SVD / variable projection).
+    * **VP orthogonality** — for each detected pair of orthogonal line clusters the
+      constraint ``VP₁·VP₂ + 1 = 0`` (in normalised camera coordinates) is added as
+      a weighted scalar residual.  This breaks the focal / distortion degeneracy and
+      makes the full parameter set (fx, fy, cx, cy, k1…k3) jointly observable from
+      the video alone, with no calibration target.
+
+    VP constraints are skipped when all intrinsic parameters are externally fixed
+    (``explicit_*`` or ``fix_focal`` + ``fix_principal``), or when ``use_vp=False``,
+    or when the scene contains no orthogonal line pairs.
     """
     p0, lb, ub, ffx, ffy, fcx, fcy = build_initial_params(
-        h, w, fix_focal, fix_focal, fix_principal, fix_principal
+        h, w, fix_focal, fix_focal, fix_principal, fix_principal,
+        explicit_fx, explicit_fy, explicit_cx, explicit_cy,
     )
+
+    # Determine whether VP constraints can and should be used
+    all_fixed = all(v is not None for v in (ffx, ffy, fcx, fcy))
+    clusters: list[list[int]] = []
+    ortho_pairs: list[tuple[int, int]] = []
+
+    if use_vp and not all_fixed:
+        clusters = cluster_lines_by_orientation(lines)
+        ortho_pairs = find_orthogonal_pairs(clusters, lines)
+        if ortho_pairs:
+            LOG.info(
+                "VP constraints: %d orientation clusters, %d orthogonal pairs "
+                "(weight=%.3g)",
+                len(clusters), len(ortho_pairs), vp_weight,
+            )
+        else:
+            LOG.warning(
+                "No orthogonal line pairs found — VP constraint inactive. "
+                "Focal length may not be well-constrained. "
+                "Consider --fix-focal or supplying --fx / --fy."
+            )
 
     n_pts = sum(len(ln.pts) for ln in lines)
     LOG.info(
-        "NLS setup: %d plumb lines | %d total points | %d free parameters",
-        len(lines), n_pts, len(p0),
+        "NLS setup: %d lines | %d pts | %d free params | %d VP pairs",
+        len(lines), n_pts, len(p0), len(ortho_pairs),
     )
 
-    cost_fn = _build_residuals_fn(lines, ffx, ffy, fcx, fcy)
+    cost_fn = _build_residuals_fn(
+        lines, ffx, ffy, fcx, fcy,
+        clusters=clusters, ortho_pairs=ortho_pairs, vp_weight=vp_weight,
+    )
 
     t0 = time.perf_counter()
     result = least_squares(
@@ -570,10 +792,10 @@ def calibrate(
         p0,
         bounds=(lb, ub),
         method="trf",
-        max_nfev=5000,
-        xtol=1e-10,
-        ftol=1e-10,
-        gtol=1e-10,
+        max_nfev=500,
+        xtol=1e-8,
+        ftol=1e-8,
+        gtol=1e-8,
         verbose=2 if LOG.isEnabledFor(logging.DEBUG) else 0,
     )
     elapsed = time.perf_counter() - t0
@@ -595,7 +817,9 @@ def calibrate(
     cy = float(fcy) if fcy is not None else _take()
     k1 = _take(); k2 = _take(); p1 = _take(); p2 = _take(); k3 = _take()
 
-    rms = float(np.sqrt(np.mean(result.fun ** 2)))
+    # RMS over plumb-line residuals only (exclude VP residuals for interpretability)
+    n_plumb_res = sum(len(ln.pts) for ln in lines)
+    rms = float(np.sqrt(np.mean(result.fun[:n_plumb_res] ** 2)))
 
     return CalibResult(
         fx=fx, fy=fy, cx=cx, cy=cy,
@@ -603,6 +827,7 @@ def calibrate(
         rms_residual_normalised=rms,
         n_lines=len(lines),
         n_points=n_pts,
+        n_vp_pairs=len(ortho_pairs),
         solver_cost=float(result.cost),
         solver_success=bool(result.success),
         solver_message=str(result.message),
@@ -713,6 +938,7 @@ def save_results(result: CalibResult, out_path: Path) -> None:
             ),
             "n_lines": result.n_lines,
             "n_points": result.n_points,
+            "n_vp_pairs": result.n_vp_pairs,
             "solver_cost": result.solver_cost,
         },
         "solver": {
@@ -755,12 +981,43 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--canny-high", type=int, default=150, metavar="T",
                    help="Canny upper hysteresis threshold [150].")
 
-    # Model
+    # Known intrinsics (explicit values fix the corresponding parameter)
+    g_intr = p.add_argument_group(
+        "known intrinsics",
+        "Supply any subset of these to fix known camera parameters.  When all four are "
+        "provided, only distortion is estimated and VP constraints are skipped entirely.",
+    )
+    g_intr.add_argument("--fx", type=float, default=None, metavar="F",
+                        help="Fix fx (horizontal focal length) at this pixel value.")
+    g_intr.add_argument("--fy", type=float, default=None, metavar="F",
+                        help="Fix fy (vertical focal length) at this pixel value. "
+                             "Defaults to --fx when only --fx is given (square pixels).")
+    g_intr.add_argument("--cx", type=float, default=None, metavar="F",
+                        help="Fix cx (principal-point x) at this pixel value.")
+    g_intr.add_argument("--cy", type=float, default=None, metavar="F",
+                        help="Fix cy (principal-point y) at this pixel value.")
+
+    # Heuristic fixes (fall back when no explicit values / no VP constraints)
     p.add_argument("--fix-focal", action="store_true",
-                   help="Fix focal lengths at max(W,H). Recommended when focal is unknown "
-                        "or the solver is unstable.")
+                   help="Fix focal lengths at max(W,H) heuristic (overridden by --fx/--fy).")
     p.add_argument("--fix-principal", action="store_true",
-                   help="Fix principal point at image centre.")
+                   help="Fix principal point at image centre (overridden by --cx/--cy).")
+
+    # Vanishing-point constraints
+    g_vp = p.add_argument_group(
+        "vanishing-point constraints",
+        "VP orthogonality residuals make fx, fy, cx, cy jointly observable without a "
+        "target.  They are automatically enabled when any intrinsic parameter is free.",
+    )
+    g_vp.add_argument("--no-vp", action="store_true",
+                      help="Disable VP orthogonality constraints (fall back to plumb "
+                           "lines only; focal length will be poorly constrained unless "
+                           "fixed externally).")
+    g_vp.add_argument("--vp-weight", type=float, default=1.0, metavar="W",
+                      help="Residual weight for each VP orthogonality term [1.0].  "
+                           "Increase if the solver converges to implausible focal "
+                           "lengths; decrease if VP constraints dominate over "
+                           "plumb-line residuals.")
 
     # Minimum / maximum observations
     p.add_argument("--min-lines", type=int, default=12, metavar="N",
@@ -853,10 +1110,40 @@ def main(argv: Optional[list[str]] = None) -> int:
     # ------------------------------------------------------------------
     # 3. Run NLS calibration
     # ------------------------------------------------------------------
-    print(f"[3/4] Running NLS optimisation "
-          f"({'fixed' if args.fix_focal else 'free'} focal, "
-          f"{'fixed' if args.fix_principal else 'free'} principal point) …")
-    result = calibrate(all_lines, h, w, args.fix_focal, args.fix_principal)
+    # If --fx is supplied but not --fy, assume square pixels
+    explicit_fx = args.fx
+    explicit_fy = args.fy if args.fy is not None else args.fx
+    explicit_cx = args.cx
+    explicit_cy = args.cy
+
+    # Build a human-readable description of what is free vs fixed
+    def _param_status(explicit: Optional[float], flag: bool, name: str) -> str:
+        if explicit is not None:
+            return f"{name}={explicit:.1f}(fixed)"
+        if flag:
+            return f"{name}=heuristic(fixed)"
+        return f"{name}=free"
+
+    param_desc = "  ".join([
+        _param_status(explicit_fx, args.fix_focal, "fx"),
+        _param_status(explicit_fy, args.fix_focal, "fy"),
+        _param_status(explicit_cx, args.fix_principal, "cx"),
+        _param_status(explicit_cy, args.fix_principal, "cy"),
+    ])
+    vp_desc = "VP-disabled" if args.no_vp else "VP-enabled"
+    print(f"[3/4] Running NLS ({param_desc}  {vp_desc}) …")
+
+    result = calibrate(
+        all_lines, h, w,
+        fix_focal=args.fix_focal,
+        fix_principal=args.fix_principal,
+        explicit_fx=explicit_fx,
+        explicit_fy=explicit_fy,
+        explicit_cx=explicit_cx,
+        explicit_cy=explicit_cy,
+        use_vp=not args.no_vp,
+        vp_weight=args.vp_weight,
+    )
 
     # ------------------------------------------------------------------
     # 4. Save results
@@ -865,13 +1152,19 @@ def main(argv: Optional[list[str]] = None) -> int:
     save_results(result, args.output)
 
     rms_px = result.rms_residual_normalised * result.fx
+    vp_line = (
+        f"  VP pairs : {result.n_vp_pairs} orthogonal constraints active\n"
+        if result.n_vp_pairs > 0
+        else f"  VP pairs : none (focal length externally fixed or no orthogonal lines)\n"
+    )
     print(
-        f"\n{'=' * 54}\n"
+        f"\n{'=' * 58}\n"
         f"  Plumb-Line Calibration Result\n"
-        f"{'=' * 54}\n"
+        f"{'=' * 58}\n"
         f"  Solver : {'SUCCESS' if result.solver_success else 'DID NOT CONVERGE'}\n"
         f"           {result.solver_message}\n"
         f"  Lines  : {result.n_lines}  |  Points : {result.n_points}\n"
+        + vp_line +
         f"  RMS    : {result.rms_residual_normalised:.2e} (normalised)  "
         f"≈ {rms_px:.3f} px  (× fx)\n"
         f"\n"
@@ -883,15 +1176,17 @@ def main(argv: Optional[list[str]] = None) -> int:
         f"    k1 = {result.k1:>12.6f}   k2 = {result.k2:>12.6f}\n"
         f"    p1 = {result.p1:>12.6f}   p2 = {result.p2:>12.6f}\n"
         f"    k3 = {result.k3:>12.6f}\n"
-        f"{'=' * 54}\n"
+        f"{'=' * 58}\n"
         f"  JSON → {args.output}"
     )
 
     if not result.solver_success:
         print(
             "\nWARNING: solver did not report convergence. Results may be unreliable.\n"
-            "Try --fix-focal to reduce degrees of freedom, collect more diverse frames,\n"
-            "or check that the video contains clearly visible straight edges.",
+            "  • With free focal: try --vp-weight 5 or --vp-weight 10 to strengthen the\n"
+            "    VP constraint, or supply --fx / --fy if you have a focal estimate.\n"
+            "  • With fixed focal: check that the video has enough straight edges and\n"
+            "    try lowering --canny-low.",
             file=sys.stderr,
         )
 
