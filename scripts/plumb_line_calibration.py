@@ -1066,6 +1066,194 @@ def _subsample_diverse(lines: list[PlumbLine], n: int, h: int = 1, w: int = 1) -
 
 
 # ---------------------------------------------------------------------------
+# Streaming line collector — run until sufficient coverage then solve
+# ---------------------------------------------------------------------------
+
+_GRID_ROWS = 3
+_GRID_COLS = 3   # 3×3 spatial grid for coverage tracking
+
+
+def coverage_status(
+    lines: list[PlumbLine],
+    h: int,
+    w: int,
+    target_lines: int = 60,
+    target_angle_bins: int = 4,
+    target_grid_cells: int = 6,
+    lines_per_bin: int = 4,
+    lines_per_cell: int = 2,
+) -> dict:
+    """
+    Return a snapshot of how much coverage the current line pool has.
+
+    Three independent axes are tracked:
+    * **Total lines** — raw count vs. ``target_lines``.
+    * **Orientation diversity** — number of 30° angle bins that each have at
+      least ``lines_per_bin`` lines, vs. ``target_angle_bins``.
+    * **Spatial diversity** — number of 3×3 image grid cells that each have at
+      least ``lines_per_cell`` line centroids, vs. ``target_grid_cells``.
+
+    The ``ready`` key is ``True`` iff all three axes meet their targets.
+    """
+    n_angle_bins = 6   # 0–30°, 30–60°, … 150–180°
+    angle_counts = [0] * n_angle_bins
+    cell_counts  = [[0] * _GRID_COLS for _ in range(_GRID_ROWS)]
+    frames_seen: set[int] = set()
+
+    for pl in lines:
+        b = int(pl.orientation_deg / 180.0 * n_angle_bins) % n_angle_bins
+        angle_counts[b] += 1
+
+        row = min(int(pl.centroid_v / h * _GRID_ROWS), _GRID_ROWS - 1)
+        col = min(int(pl.centroid_u / w * _GRID_COLS), _GRID_COLS - 1)
+        cell_counts[row][col] += 1
+
+        frames_seen.add(pl.frame_idx)
+
+    good_angle_bins  = sum(1 for c in angle_counts if c >= lines_per_bin)
+    good_grid_cells  = sum(
+        1 for r in range(_GRID_ROWS) for c in range(_GRID_COLS)
+        if cell_counts[r][c] >= lines_per_cell
+    )
+
+    return {
+        "n_lines":         len(lines),
+        "target_lines":    target_lines,
+        "angle_bins_ok":   good_angle_bins,
+        "target_angle_bins": target_angle_bins,
+        "grid_cells_ok":   good_grid_cells,
+        "target_grid_cells": target_grid_cells,
+        "n_frames":        len(frames_seen),
+        "ready": (
+            len(lines)      >= target_lines      and
+            good_angle_bins >= target_angle_bins  and
+            good_grid_cells >= target_grid_cells
+        ),
+    }
+
+
+def _format_progress(status: dict, frame_idx: int) -> str:
+    """One-line progress string suitable for ``\r`` overwriting."""
+    pct_lines = min(100, int(100 * status["n_lines"] / max(status["target_lines"], 1)))
+    bar_w = 20
+    filled = bar_w * pct_lines // 100
+    bar = "#" * filled + "-" * (bar_w - filled)
+    return (
+        f"\r[stream] frame {frame_idx:5d} | "
+        f"lines [{bar}] {status['n_lines']:3d}/{status['target_lines']} | "
+        f"orient {status['angle_bins_ok']}/{status['target_angle_bins']} bins | "
+        f"spatial {status['grid_cells_ok']}/{status['target_grid_cells']} cells"
+    )
+
+
+def collect_lines_streaming(
+    video_path: Path,
+    h: int,
+    w: int,
+    target_lines: int = 60,
+    target_angle_bins: int = 4,
+    target_grid_cells: int = 6,
+    max_frames: Optional[int] = None,
+    resize_width: Optional[int] = None,
+    canny_low: Optional[int] = None,
+    canny_high: Optional[int] = None,
+    loop: bool = False,
+    verbose: bool = True,
+) -> tuple[list[PlumbLine], dict]:
+    """
+    Read a video frame-by-frame, accumulate plumb lines, and stop as soon as the
+    coverage target is met (or the video / ``max_frames`` limit is reached).
+
+    Coverage is considered **sufficient** when all three of the following hold:
+    * Total lines collected ≥ ``target_lines``
+    * At least ``target_angle_bins`` of 6 orientation bins have ≥ 4 lines each
+    * At least ``target_grid_cells`` of 9 spatial grid cells have ≥ 2 line centroids
+
+    Parameters
+    ----------
+    loop : if True and the video ends before coverage is met, rewind and continue
+           collecting (useful for short clips or live-camera recordings saved as a
+           looping file).  Stops after 3 full passes to avoid infinite loops.
+
+    Returns
+    -------
+    (lines, final_status) — the accumulated line pool and the coverage dict.
+    """
+    cap = cv2.VideoCapture(str(video_path))
+    if not cap.isOpened():
+        raise RuntimeError(f"Cannot open video: {video_path}")
+
+    all_lines: list[PlumbLine] = []
+    frame_idx = 0
+    pass_idx  = 0
+    max_passes = 3 if loop else 1
+
+    while pass_idx < max_passes:
+        pass_idx += 1
+        if pass_idx > 1:
+            cap.set(cv2.CAP_PROP_POS_FRAMES, 0.0)
+            LOG.info("Stream: rewinding video for pass %d", pass_idx)
+
+        while True:
+            ok, frame = cap.read()
+            if not ok:
+                break
+
+            if resize_width is not None and frame.shape[1] > resize_width:
+                scale = resize_width / frame.shape[1]
+                new_h = int(frame.shape[0] * scale)
+                frame = cv2.resize(frame, (resize_width, new_h),
+                                   interpolation=cv2.INTER_AREA)
+
+            new_lines = detect_plumb_lines(frame, frame_idx, canny_low, canny_high)
+            all_lines.extend(new_lines)
+            frame_idx += 1
+
+            status = coverage_status(
+                all_lines, h, w,
+                target_lines=target_lines,
+                target_angle_bins=target_angle_bins,
+                target_grid_cells=target_grid_cells,
+            )
+
+            if verbose:
+                print(_format_progress(status, frame_idx), end="", flush=True)
+
+            if status["ready"]:
+                if verbose:
+                    print()  # newline after \r progress
+                LOG.info("Stream: coverage target met at frame %d", frame_idx)
+                cap.release()
+                return all_lines, status
+
+            if max_frames is not None and frame_idx >= max_frames:
+                break
+
+        if status["ready"]:
+            break
+
+    cap.release()
+    if verbose:
+        print()  # newline after \r progress
+
+    status = coverage_status(
+        all_lines, h, w,
+        target_lines=target_lines,
+        target_angle_bins=target_angle_bins,
+        target_grid_cells=target_grid_cells,
+    )
+    if not status["ready"]:
+        LOG.warning(
+            "Stream ended without meeting coverage target. "
+            "lines=%d/%d  orient=%d/%d  spatial=%d/%d",
+            status["n_lines"], target_lines,
+            status["angle_bins_ok"], target_angle_bins,
+            status["grid_cells_ok"], target_grid_cells,
+        )
+    return all_lines, status
+
+
+# ---------------------------------------------------------------------------
 # Initial parameter vector (model-aware)
 # ---------------------------------------------------------------------------
 
@@ -1493,6 +1681,35 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     g_vp.add_argument("--sq-weight", type=float, default=5.0, metavar="W",
                       help="Square-pixels residual weight [5.0].")
 
+    g_stream = p.add_argument_group("streaming collection (--stream)")
+    g_stream.add_argument(
+        "--stream", action="store_true",
+        help=(
+            "Read the video frame-by-frame and stop as soon as sufficient line "
+            "coverage is accumulated, then run the solver.  More reliable than "
+            "uniform sampling for long recordings and scenes that change over time."
+        ),
+    )
+    g_stream.add_argument(
+        "--target-lines", type=int, default=60, metavar="N",
+        help="Streaming: minimum total plumb lines before solving [60].",
+    )
+    g_stream.add_argument(
+        "--target-angle-bins", type=int, default=4, metavar="N",
+        help="Streaming: minimum orientation bins (of 6) that must each have "
+             "≥ 4 lines [4].",
+    )
+    g_stream.add_argument(
+        "--target-grid-cells", type=int, default=6, metavar="N",
+        help="Streaming: minimum 3×3 spatial cells (of 9) that must each have "
+             "≥ 2 line centroids [6].",
+    )
+    g_stream.add_argument(
+        "--loop", action="store_true",
+        help="Streaming: rewind and re-process the video (up to 3 passes) if "
+             "coverage is not met before the video ends.",
+    )
+
     p.add_argument("--min-lines", type=int, default=12, metavar="N",
                    help="Abort if fewer than N plumb lines are found [12].")
     p.add_argument("--max-total-lines", type=int, default=150, metavar="N",
@@ -1540,20 +1757,61 @@ def main(argv: Optional[list[str]] = None) -> int:
     # ------------------------------------------------------------------
     # 2. Detect plumb lines
     # ------------------------------------------------------------------
-    print("[2/4] Detecting plumb lines …")
     all_lines: list[PlumbLine] = []
     debug_frame: Optional[tuple[int, np.ndarray]] = None
     debug_frame_lines: list[PlumbLine] = []
 
-    for fid, frame in frames:
-        new_lines = detect_plumb_lines(frame, fid, args.canny_low, args.canny_high)
-        all_lines.extend(new_lines)
-        LOG.info("Frame %5d → %2d lines (total: %d)", fid, len(new_lines), len(all_lines))
-        if debug_frame is None and new_lines:
-            debug_frame = (fid, frame)
-            debug_frame_lines = new_lines
+    if args.stream:
+        print(
+            f"[2/4] Streaming frames until coverage target is met\n"
+            f"      target: {args.target_lines} lines | "
+            f"{args.target_angle_bins}/6 orient bins | "
+            f"{args.target_grid_cells}/9 spatial cells"
+        )
+        all_lines, stream_status = collect_lines_streaming(
+            args.video, h, w,
+            target_lines=args.target_lines,
+            target_angle_bins=args.target_angle_bins,
+            target_grid_cells=args.target_grid_cells,
+            max_frames=args.max_frames if args.max_frames != 80 else None,
+            resize_width=args.resize_width,
+            canny_low=args.canny_low,
+            canny_high=args.canny_high,
+            loop=args.loop,
+            verbose=True,
+        )
+        ready_str = "target met" if stream_status["ready"] else "target NOT met (video ended)"
+        print(
+            f"      {len(all_lines)} lines from {stream_status['n_frames']} frames — {ready_str}\n"
+            f"      orient bins: {stream_status['angle_bins_ok']}/{stream_status['target_angle_bins']} | "
+            f"spatial cells: {stream_status['grid_cells_ok']}/{stream_status['target_grid_cells']}"
+        )
+        # Recover a representative frame for debug overlays
+        if args.debug and all_lines:
+            cap_dbg = cv2.VideoCapture(str(args.video))
+            cap_dbg.read()  # first frame
+            ok_dbg, frame_dbg = cap_dbg.read()
+            cap_dbg.release()
+            if ok_dbg:
+                if args.resize_width and frame_dbg.shape[1] > args.resize_width:
+                    scale = args.resize_width / frame_dbg.shape[1]
+                    frame_dbg = cv2.resize(
+                        frame_dbg, (args.resize_width, int(frame_dbg.shape[0] * scale)),
+                        interpolation=cv2.INTER_AREA,
+                    )
+                debug_frame = (0, frame_dbg)
+                debug_frame_lines = [l for l in all_lines if l.frame_idx == 0][:_MAX_LINES_PER_FRAME]
+    else:
+        print("[2/4] Detecting plumb lines …")
+        for fid, frame in frames:
+            new_lines = detect_plumb_lines(frame, fid, args.canny_low, args.canny_high)
+            all_lines.extend(new_lines)
+            LOG.info("Frame %5d → %2d lines (total: %d)", fid, len(new_lines), len(all_lines))
+            if debug_frame is None and new_lines:
+                debug_frame = (fid, frame)
+                debug_frame_lines = new_lines
 
-    print(f"      {len(all_lines)} plumb lines from {len(frames)} frames.")
+        print(f"      {len(all_lines)} plumb lines from {len(frames)} frames.")
 
     if len(all_lines) > args.max_total_lines:
         all_lines = _subsample_diverse(all_lines, args.max_total_lines, h, w)
