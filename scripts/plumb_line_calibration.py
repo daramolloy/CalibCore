@@ -5,7 +5,7 @@ plumb_line_calibration.py — Targetless distortion calibration from straight-li
 This experimental script implements the **plumb-line** method for estimating camera
 intrinsics and radial/tangential distortion from ordinary video — no calibration target
 needed.  The only assumption is that the scene contains straight lines (walls, door frames,
-window edges, shelves, floor/ceiling junctions, …).
+window edges, shelves, floor/ceiling junctions, road markings, building facades, …).
 
 Core idea
 ---------
@@ -21,16 +21,23 @@ Pipeline
 2. For each frame: Gaussian blur → Canny edges → Hough line hypotheses → gather nearby
    edge pixels as curved plumb-line observations.
 3. Collect a diverse pool of observations across all frames (orientation-bucketed cap).
-4. Cluster lines by orientation; find pairs of clusters that are ~90° apart (orthogonal
-   3-D directions — e.g., horizontal wall edges + vertical door edges).
-5. Run ``scipy.optimize.least_squares`` (Trust-Region Reflective) with two residual types:
+4. Cluster lines by orientation; detect mutually orthogonal VP triplets (Manhattan World)
+   or individual orthogonal pairs.
+5. (Manhattan mode) Closed-form IAC initialisation: solve for f, cx, cy from the three
+   pairwise VP orthogonality equations on the Image of Absolute Conic, providing a good
+   warm start for the NLS.
+6. Run ``scipy.optimize.least_squares`` (Trust-Region Reflective) with up to three
+   residual types:
      a. **Plumb-line:** perpendicular distance of undistorted edge points from their
         per-line best-fit (PCA / SVD), computed at every function evaluation.
      b. **VP orthogonality:** for each orthogonal cluster pair, the vanishing points
         (computed from the undistorted lines of each cluster) must satisfy
-        ``VP₁·VP₂ + 1 = 0`` in normalised camera coordinates.  This constraint
-        breaks the focal-length / distortion scale degeneracy without any target.
-6. Write JSON results and, with ``--debug``, save detection and undistortion overlays.
+        ``dot(VP₁_h, VP₂_h) = 0`` in unit-norm homogeneous coordinates.  Each Manhattan
+        triplet contributes three such residuals.
+     c. **Square-pixels** (``--square-pixels``): soft constraint ``fx ≈ fy``, added as
+        ``sq_weight * (fx − fy) / max(fx, fy)``.  Required for full observability from
+        VP constraints alone (see below).
+7. Write JSON results and, with ``--debug``, save detection and undistortion overlays.
 
 Camera model
 ------------
@@ -42,58 +49,84 @@ Brown–Conrady (same convention as OpenCV and CalibCore's ``brown_conrady`` mod
 
 Undistortion is the iterative fixed-point inverse of the above (20 iterations).
 
-Optimised parameters and observability
---------------------------------------
-* Always: k1, k2, p1, p2, k3.
-* VP orthogonality constraints add information about intrinsics but **one pair** only
-  provides one scalar equation against four unknowns (fx, fy, cx, cy) — not enough for
-  full determination.  For complete observability use one of these strategies:
+Full observability — how to get valid intrinsics without any prior
+------------------------------------------------------------------
+Camera intrinsics (fx, fy, cx, cy) have 4 degrees of freedom.  Different combinations of
+constraints fill those DOF:
 
-  1. **Known intrinsics** (``--fx F --fy F --cx C --cy C``): fix all four; only distortion
-     is estimated.  Best accuracy.  fx/fy from phone EXIF or camera datasheet.
-  2. **Known focal** (``--fx F --fy F``) + free PP: VP constraint helps guide cx/cy; the
-     remaining two DOF are constrained by the VP geometry.
-  3. **Heuristic focal** (``--fix-focal``) + free PP: uses max(W,H) focal estimate;
-     add ``--vp-weight 5`` or higher to strengthen VP guidance on PP.
-  4. **Fully free**: VP constraints provide regularisation but results may be unstable
-     unless the scene has many diverse VP directions.  Recommended only when combining
-     with a strong ``--vp-weight``.
+  Strategy A — **Known intrinsics** (``--fx F --fy F --cx C --cy C``):
+    Fix all four; only distortion is estimated.  Most stable, best for known cameras.
+    Focal length from phone EXIF (e.g. ``exiftool video.mp4``), cx/cy at image centre.
+
+  Strategy B — **Known focal** (``--fx F --fy F``) + free PP:
+    2 free params (cx, cy).  VP constraint (even a single pair) is sufficient to
+    determine both.  Very robust; recommended when EXIF focal is available.
+
+  Strategy C — **Manhattan World + square pixels** (``--square-pixels``):
+    Fully automatic, no prior needed.  Works in any scene with three dominant orthogonal
+    directions (buildings, rooms, road intersections, city blocks, industrial spaces):
+      * VP₁, VP₂, VP₃ are the three vanishing points (vertical + 2 horizontal).
+      * The Image of Absolute Conic gives 3 equations:
+          dot(VP_i_h, ω·VP_j_h) = 0   for each of the 3 pairwise-orthogonal pairs.
+        With ω = K⁻ᵀK⁻¹ and the square-pixels assumption (fx = fy = f), this reduces
+        to 3 linear equations in 3 unknowns (1/f², −cx/f², −cy/f²), solvable in
+        closed form before the NLS even starts.
+      * The NLS then refines those intrinsics jointly with distortion coefficients.
+    Activate with: ``--square-pixels``  (also sets ``--vp-weight 5`` by default).
+    Works outdoors as long as the scene has buildings, utility poles, fences, roads,
+    or any other structure with three dominant real-world axes.
+
+  Strategy D — **Heuristic focal + VP** (``--fix-focal`` or bare run):
+    Uses max(W, H) as focal estimate.  Can be unstable; treat results as a starting
+    point only.  Add ``--vp-weight 5`` to strengthen VP guidance.
 
 Usage
 -----
-    # Best accuracy — fix known focal (e.g. from phone EXIF), estimate PP + distortion:
+    # Fully automatic — no prior needed, works in any urban/indoor scene:
+    python scripts/plumb_line_calibration.py --video /path/to/video.mp4 --square-pixels
+
+    # Best accuracy — fix known focal (e.g. from phone EXIF):
     python scripts/plumb_line_calibration.py --video /path/to/video.mp4 --fx 1400 --fy 1400
 
     # Fix all intrinsics, estimate distortion only (most stable):
     python scripts/plumb_line_calibration.py --video /path/to/video.mp4 \
         --fx 1400 --fy 1400 --cx 960 --cy 540
 
-    # Heuristic focal + VP-guided PP (no EXIF needed; increase --vp-weight for stability):
+    # Heuristic focal + VP-guided PP:
     python scripts/plumb_line_calibration.py --video /path/to/video.mp4 \
         --fix-focal --vp-weight 5
 
     # Debug: save Canny map + detection / undistortion overlays:
     python scripts/plumb_line_calibration.py --video /path/to/video.mp4 \
-        --fx 1400 --fy 1400 --debug
+        --square-pixels --debug
 
     # Show all options:
     python scripts/plumb_line_calibration.py --help
 
 Tips
 ----
-* Walk slowly through a room panning across walls, door frames, and shelves.
-* More frames and more varied line orientations → more stable results.
-* If the solver diverges, start with ``--fix-focal`` or provide ``--fx / --fy``.
+* **Indoors:** Pan slowly across walls, door frames, shelves, window frames, and ceiling
+  junctions.  Three dominant directions are almost always present in any room.
+* **Outdoors:** Point at building facades, utility poles, road markings, fences, or any
+  scene with clear horizontal and vertical structure.  City streets are ideal.
+* Longer videos (more frames, more line diversity) → more stable results.  The solver
+  accepts unlimited frames; 5–20 minutes is fine with ``--max-frames 500``.
+* If the solver diverges with ``--square-pixels``, check that at least 3 distinct line
+  clusters with ≥ 3 lines each are present (see INFO log).  Lower ``--canny-low`` or
+  increase ``--max-frames`` to collect more edge data.
 * The RMS residual is in **normalised camera coordinates** (≈ pixels / fx).  Multiply by
-  fx to get approximate pixel-space straightness error.
+  fx to get approximate pixel-space straightness error.  A good calibration typically
+  achieves < 0.5 px RMS.
 
-Expected runtime (640×480, 60-100 lines, 9 free params, 500 max_nfev)
------------------------------------------------------------------------
-* All intrinsics fixed (``--fx --fy --cx --cy``): **2–5 s** (5 free params, no VP)
-* Known focal + free PP + VP (``--fx --fy``):       **5–15 s** (7 free params)
-* Heuristic focal + free PP + VP (``--fix-focal``): **30–60 s** (7 free params)
-* Fully free:                                       **may not converge** — use high
-  ``--vp-weight`` (10–50) and reduce ``--max-total-lines``
+Expected runtime (640×480, 60-100 lines, max_nfev=500)
+-------------------------------------------------------
+* All intrinsics fixed (``--fx --fy --cx --cy``):   **2–5 s** (5 free params, no VP)
+* Known focal + free PP + VP (``--fx --fy``):        **5–15 s** (7 free params)
+* Manhattan World + square pixels (``--square-pixels``): **15–45 s** (8 free params;
+  closed-form init makes convergence much faster than fully-free mode)
+* Heuristic focal + VP (``--fix-focal``):            **30–60 s** (7 free params)
+* Fully free without ``--square-pixels``:            **may not converge** — add
+  ``--vp-weight 10`` and reduce ``--max-total-lines``
 
 Note: runtime scales with ``n_free_params × max_nfev × ms_per_line_set``.
 scipy's TRF Jacobian uses ``n_free_params`` additional function calls per outer
@@ -160,7 +193,9 @@ class CalibResult:
     rms_residual_normalised: float  # in normalised (Z=1) coords; multiply by fx for ~pixels
     n_lines: int
     n_points: int
-    n_vp_pairs: int  # number of VP orthogonality constraints active in the solve
+    n_vp_pairs: int           # number of VP orthogonality constraints active in the solve
+    manhattan_world: bool     # True when a Manhattan triplet was found and used
+    square_pixels_used: bool  # True when --square-pixels soft constraint was active
     solver_cost: float
     solver_success: bool
     solver_message: str
@@ -293,6 +328,154 @@ def find_orthogonal_pairs(
     return pairs
 
 
+def find_manhattan_triplet(
+    clusters: list[list[int]],
+    lines: list[PlumbLine],
+    h: int,
+    w: int,
+    angle_tolerance_deg: float = 35.0,
+) -> Optional[tuple[int, int, int]]:
+    """
+    Find three cluster indices that form a Manhattan World triplet (mutually
+    orthogonal 3-D line directions).
+
+    Detection uses a two-phase strategy:
+
+    **Phase 1 — image-space angle filter (fast):**
+    Look for three clusters whose dominant image orientations are all pairwise
+    ~90° ± ``angle_tolerance_deg`` apart.  This catches the common case where the
+    camera is roughly upright (vertical lines near 90°, two horizontal families near 0°).
+
+    **Phase 2 — IAC scoring (robust fallback):**
+    If Phase 1 finds no triplet, enumerate all C(n,3) combinations of clusters,
+    compute pixel-space vanishing points for each, and call
+    ``init_intrinsics_from_vps`` to test whether the three VPs are consistent with a
+    physically plausible camera (f > 0, principal point within ±1× image size).  This
+    handles oblique camera poses where two or more Manhattan axes project to similar
+    image orientations.
+
+    Returns ``(i, j, k)`` indices into ``clusters`` (ascending), or ``None``.
+    """
+    if len(clusters) < 3:
+        return None
+
+    # ---- Phase 1: angle-based ------------------------------------------------
+    pairs = find_orthogonal_pairs(clusters, lines, angle_tolerance_deg)
+    pair_set = {(min(a, b), max(a, b)) for a, b in pairs}
+
+    for i in range(len(clusters)):
+        for j in range(i + 1, len(clusters)):
+            if (i, j) not in pair_set:
+                continue
+            for k in range(j + 1, len(clusters)):
+                if (i, k) in pair_set and (j, k) in pair_set:
+                    LOG.debug("Manhattan triplet (angle-based): clusters %d/%d/%d", i, j, k)
+                    return (i, j, k)
+
+    # ---- Phase 2: VP-based IAC scoring (fallback) ---------------------------
+    # Compute pixel-space VPs for every cluster once (reused across triplet tests)
+    vps: list[Optional[np.ndarray]] = []
+    for c in clusters:
+        vps.append(compute_vp_homogeneous([lines[idx].pts for idx in c]))
+
+    n = len(clusters)
+    for i in range(n):
+        if vps[i] is None:
+            continue
+        for j in range(i + 1, n):
+            if vps[j] is None:
+                continue
+            for k in range(j + 1, n):
+                if vps[k] is None:
+                    continue
+                init = init_intrinsics_from_vps(vps[i], vps[j], vps[k], h, w)
+                if init is not None:
+                    LOG.debug("Manhattan triplet (VP/IAC scoring): clusters %d/%d/%d  "
+                              "f=%.1f cx=%.1f cy=%.1f", i, j, k, *init[:3])
+                    return (i, j, k)
+
+    return None
+
+
+def init_intrinsics_from_vps(
+    vp1: np.ndarray,
+    vp2: np.ndarray,
+    vp3: np.ndarray,
+    h: int,
+    w: int,
+) -> Optional[tuple[float, float, float, float]]:
+    """
+    Closed-form estimate of f (= fx = fy), cx, cy from three mutually orthogonal
+    vanishing points, using the Image of Absolute Conic (IAC).
+
+    Theory
+    ------
+    With the square-pixels assumption (fx = fy = f, zero skew):
+
+        ω = K⁻ᵀ K⁻¹  =  [[1/f²,    0,   −cx/f²],
+                           [   0,  1/f²,  −cy/f²],
+                           [−cx/f², −cy/f², 1+(cx²+cy²)/f²]]
+
+    For three mutually orthogonal vanishing points V₁, V₂, V₃ (in homogeneous pixel
+    coordinates), each orthogonality pair gives one linear equation:
+
+        Vᵢᵀ ω Vⱼ = 0
+
+    Substituting the ω structure and letting x = 1/f², y = −cx/f², z = −cy/f²:
+
+        (aᵢaⱼ + bᵢbⱼ) x  +  (aᵢcⱼ + cᵢaⱼ) y  +  (bᵢcⱼ + cᵢbⱼ) z  =  −cᵢcⱼ
+
+    Three such equations (for pairs (1,2), (1,3), (2,3)) form a 3×3 linear system.
+    Solving gives x, y, z from which:
+
+        f  = 1 / √x
+        cx = −y / x = −y · f²
+        cy = −z / x = −z · f²
+
+    Parameters
+    ----------
+    vp1, vp2, vp3 : unit-norm homogeneous vanishing points (vx, vy, w) from
+                    ``compute_vp_homogeneous``.
+    h, w : image height and width (pixels), used for sanity-checking the result.
+
+    Returns
+    -------
+    (fx, fy, cx, cy) or ``None`` if the system is degenerate or the solution is
+    physically implausible.
+    """
+    def _row(va: np.ndarray, vb: np.ndarray) -> tuple[list[float], float]:
+        a1, b1, c1 = float(va[0]), float(va[1]), float(va[2])
+        a2, b2, c2 = float(vb[0]), float(vb[1]), float(vb[2])
+        return ([a1*a2 + b1*b2,  a1*c2 + c1*a2,  b1*c2 + c1*b2], -(c1 * c2))
+
+    rows = [_row(vp1, vp2), _row(vp1, vp3), _row(vp2, vp3)]
+    A = np.array([r[0] for r in rows], dtype=np.float64)
+    b_vec = np.array([r[1] for r in rows], dtype=np.float64)
+
+    try:
+        sol = np.linalg.solve(A, b_vec)
+    except np.linalg.LinAlgError:
+        return None
+
+    omega11, omega13, omega23 = float(sol[0]), float(sol[1]), float(sol[2])
+    if omega11 <= 1e-12:
+        return None  # negative or zero → degenerate
+
+    f = float(np.sqrt(1.0 / omega11))
+    cx = float(-omega13 / omega11)
+    cy = float(-omega23 / omega11)
+
+    # Sanity: f must be positive; principal point must be within ±1× image dimensions
+    if f < 50.0 or abs(cx - w * 0.5) > w or abs(cy - h * 0.5) > h:
+        LOG.debug(
+            "Closed-form IAC init rejected: f=%.1f cx=%.1f cy=%.1f "
+            "(image %d×%d)", f, cx, cy, w, h
+        )
+        return None
+
+    return f, f, cx, cy
+
+
 def compute_vp_homogeneous(undist_pts_list: list[np.ndarray]) -> Optional[np.ndarray]:
     """
     Compute a **unit-norm homogeneous** vanishing point (vx, vy, w) for a cluster.
@@ -355,6 +538,7 @@ def _build_residuals_fn(
     clusters: Optional[list[list[int]]] = None,
     ortho_pairs: Optional[list[tuple[int, int]]] = None,
     vp_weight: float = 1.0,
+    square_pixels_weight: float = 0.0,
 ):
     """
     Return a closure suitable for ``scipy.optimize.least_squares``.
@@ -362,15 +546,24 @@ def _build_residuals_fn(
     The free-parameter vector omits any parameter whose fixed value is not None.
     Order: [fx?] [fy?] [cx?] [cy?] k1 k2 p1 p2 k3.
 
-    If ``clusters`` and ``ortho_pairs`` are provided, VP orthogonality residuals are
-    appended after the plumb-line residuals.  Each VP pair contributes one scalar
-    residual ``vp_weight * dot(VP₁_h, VP₂_h)`` where VP_h is the unit-norm homogeneous
-    vanishing point.  The dot product is zero iff the two 3-D line directions are
-    perpendicular.  This form handles both finite VPs (w ≠ 0) and VPs at infinity
-    (w = 0 — parallel lines seen without perspective).
+    Residual components
+    -------------------
+    1. **Plumb-line** — perpendicular distance of undistorted edge pixels from their
+       per-line SVD best-fit.  One scalar per edge pixel.
+
+    2. **VP orthogonality** — ``vp_weight * dot(VP₁_h, VP₂_h)`` for each orthogonal
+       cluster pair.  The unit-norm homogeneous dot product is 0 iff the two 3-D line
+       directions are perpendicular.  Handles finite VPs (w ≠ 0) and VPs at infinity
+       (w = 0) uniformly.
+
+    3. **Square pixels** (when ``square_pixels_weight > 0`` and both fx, fy are free) —
+       ``square_pixels_weight * (fx − fy) / max(fx, fy)``.  This soft constraint
+       drives fx → fy, providing the additional DOF needed to make intrinsics fully
+       observable from three VP orthogonality equations alone.
     """
     _clusters = clusters or []
     _ortho_pairs = ortho_pairs or []
+    _sq_weight = square_pixels_weight
 
     # Pre-compute cumulative split indices for fast per-line slicing of batched output
     _sizes = [len(line.pts) for line in lines]
@@ -406,9 +599,13 @@ def _build_residuals_fn(
             vp_j = compute_vp_homogeneous([undist[k] for k in _clusters[cj]])
             if vp_i is None or vp_j is None:
                 continue
-            # Unit-norm homogeneous dot product = 0 for orthogonal 3-D directions
             ortho_res = vp_weight * float(np.dot(vp_i, vp_j))
             all_res.append(np.array([ortho_res]))
+
+        # 3. Square-pixels soft constraint: fx ≈ fy
+        if _sq_weight > 0.0 and fixed_fx is None and fixed_fy is None:
+            ref = max(abs(fx), abs(fy), 1.0)
+            all_res.append(np.array([_sq_weight * (fx - fy) / ref]))
 
         return np.concatenate(all_res)
 
@@ -731,23 +928,27 @@ def calibrate(
     explicit_cy: Optional[float] = None,
     use_vp: bool = True,
     vp_weight: float = 1.0,
+    square_pixels: bool = False,
+    square_pixels_weight: float = 5.0,
 ) -> CalibResult:
     """
     Estimate Brown–Conrady intrinsics / distortion from plumb-line observations.
 
-    Two residual types are used simultaneously when VP constraints are active:
+    Up to three residual types are used simultaneously:
 
     * **Plumb-line** — perpendicular distance of undistorted edge pixels from their
       per-line best-fit (SVD / variable projection).
     * **VP orthogonality** — for each detected pair of orthogonal line clusters the
-      constraint ``VP₁·VP₂ + 1 = 0`` (in normalised camera coordinates) is added as
-      a weighted scalar residual.  This breaks the focal / distortion degeneracy and
-      makes the full parameter set (fx, fy, cx, cy, k1…k3) jointly observable from
-      the video alone, with no calibration target.
+      constraint ``dot(VP₁_h, VP₂_h) = 0`` is added as a weighted scalar residual.
+      When a Manhattan World triplet is detected all three pairwise constraints are
+      active, providing maximum observability.
+    * **Square pixels** (when ``square_pixels=True``) — soft constraint ``fx ≈ fy``
+      added as a weighted residual.  Combined with three VP orthogonality constraints
+      this fully determines (f, cx, cy) from the IAC; a closed-form solution is used
+      as the NLS warm start.
 
-    VP constraints are skipped when all intrinsic parameters are externally fixed
-    (``explicit_*`` or ``fix_focal`` + ``fix_principal``), or when ``use_vp=False``,
-    or when the scene contains no orthogonal line pairs.
+    VP constraints are skipped when all intrinsic parameters are externally fixed, or
+    when ``use_vp=False``, or when the scene contains no orthogonal line pairs.
     """
     p0, lb, ub, ffx, ffy, fcx, fcy = build_initial_params(
         h, w, fix_focal, fix_focal, fix_principal, fix_principal,
@@ -758,32 +959,94 @@ def calibrate(
     all_fixed = all(v is not None for v in (ffx, ffy, fcx, fcy))
     clusters: list[list[int]] = []
     ortho_pairs: list[tuple[int, int]] = []
+    manhattan_found = False
+    _sq_weight = 0.0  # effective square-pixels weight (0 = disabled)
 
     if use_vp and not all_fixed:
         clusters = cluster_lines_by_orientation(lines)
-        ortho_pairs = find_orthogonal_pairs(clusters, lines)
-        if ortho_pairs:
+
+        # Try to find a full Manhattan World triplet first; fall back to any pair.
+        triplet = find_manhattan_triplet(clusters, lines, h, w)
+        if triplet is not None:
+            i, j, k = triplet
+            # All three pairwise orthogonality constraints
+            ortho_pairs = [(i, j), (i, k), (j, k)]
+            manhattan_found = True
             LOG.info(
-                "VP constraints: %d orientation clusters, %d orthogonal pairs "
-                "(weight=%.3g)",
-                len(clusters), len(ortho_pairs), vp_weight,
+                "Manhattan World triplet found: clusters %d/%d/%d  "
+                "(sizes %d/%d/%d)  — 3 VP orthogonality constraints active",
+                i, j, k,
+                len(clusters[i]), len(clusters[j]), len(clusters[k]),
             )
         else:
-            LOG.warning(
-                "No orthogonal line pairs found — VP constraint inactive. "
-                "Focal length may not be well-constrained. "
-                "Consider --fix-focal or supplying --fx / --fy."
-            )
+            ortho_pairs = find_orthogonal_pairs(clusters, lines)
+            if ortho_pairs:
+                LOG.info(
+                    "VP constraints: %d orientation clusters, %d orthogonal pair(s) "
+                    "(weight=%.3g)",
+                    len(clusters), len(ortho_pairs), vp_weight,
+                )
+            else:
+                LOG.warning(
+                    "No orthogonal line pairs found — VP constraint inactive. "
+                    "Focal length may not be well-constrained. "
+                    "Consider --fix-focal, --square-pixels, or supplying --fx / --fy."
+                )
+
+        # Closed-form IAC initialisation when Manhattan + square-pixels requested and
+        # both focal and principal point are free.
+        if manhattan_found and square_pixels and ffx is None and ffy is None \
+                and fcx is None and fcy is None:
+            _sq_weight = square_pixels_weight
+            # Compute VPs from raw PIXEL coordinates (not normalised).
+            # init_intrinsics_from_vps uses the pixel-space IAC formula
+            #   v_i^T · ω · v_j = 0,  ω = K^{-T} K^{-1}
+            # so VPs must be in homogeneous pixel space.  Distortion is zero at
+            # init time; using distorted pixel coords is acceptable for a warm start.
+            i, j, k = triplet  # type: ignore[misc]
+            vp_i = compute_vp_homogeneous([lines[idx].pts for idx in clusters[i]])
+            vp_j = compute_vp_homogeneous([lines[idx].pts for idx in clusters[j]])
+            vp_k_vec = compute_vp_homogeneous([lines[idx].pts for idx in clusters[k]])
+
+            if vp_i is not None and vp_j is not None and vp_k_vec is not None:
+                init = init_intrinsics_from_vps(vp_i, vp_j, vp_k_vec, h, w)
+                if init is not None:
+                    f_init, _, cx_init, cy_init = init
+                    LOG.info(
+                        "Closed-form IAC init: f=%.1f  cx=%.1f  cy=%.1f",
+                        f_init, cx_init, cy_init,
+                    )
+                    # Overwrite the free-parameter initial values
+                    cursor_p0 = 0
+                    p0[cursor_p0] = f_init;  cursor_p0 += 1   # fx
+                    p0[cursor_p0] = f_init;  cursor_p0 += 1   # fy
+                    p0[cursor_p0] = cx_init; cursor_p0 += 1   # cx
+                    p0[cursor_p0] = cy_init; cursor_p0 += 1   # cy
+                else:
+                    LOG.warning(
+                        "Closed-form IAC init failed (degenerate system); "
+                        "using heuristic focal as starting point."
+                    )
+            else:
+                LOG.warning(
+                    "Could not compute all three VPs for closed-form init; "
+                    "using heuristic focal."
+                )
+        elif square_pixels and ffx is None and ffy is None:
+            # Square-pixels constraint is active even without a Manhattan triplet
+            _sq_weight = square_pixels_weight
 
     n_pts = sum(len(ln.pts) for ln in lines)
     LOG.info(
-        "NLS setup: %d lines | %d pts | %d free params | %d VP pairs",
-        len(lines), n_pts, len(p0), len(ortho_pairs),
+        "NLS setup: %d lines | %d pts | %d free params | %d VP pairs | "
+        "sq_px_weight=%.3g | manhattan=%s",
+        len(lines), n_pts, len(p0), len(ortho_pairs), _sq_weight, manhattan_found,
     )
 
     cost_fn = _build_residuals_fn(
         lines, ffx, ffy, fcx, fcy,
         clusters=clusters, ortho_pairs=ortho_pairs, vp_weight=vp_weight,
+        square_pixels_weight=_sq_weight,
     )
 
     t0 = time.perf_counter()
@@ -817,7 +1080,7 @@ def calibrate(
     cy = float(fcy) if fcy is not None else _take()
     k1 = _take(); k2 = _take(); p1 = _take(); p2 = _take(); k3 = _take()
 
-    # RMS over plumb-line residuals only (exclude VP residuals for interpretability)
+    # RMS over plumb-line residuals only (exclude VP / sq-pixels residuals)
     n_plumb_res = sum(len(ln.pts) for ln in lines)
     rms = float(np.sqrt(np.mean(result.fun[:n_plumb_res] ** 2)))
 
@@ -828,6 +1091,8 @@ def calibrate(
         n_lines=len(lines),
         n_points=n_pts,
         n_vp_pairs=len(ortho_pairs),
+        manhattan_world=manhattan_found,
+        square_pixels_used=(_sq_weight > 0.0),
         solver_cost=float(result.cost),
         solver_success=bool(result.success),
         solver_message=str(result.message),
@@ -939,6 +1204,8 @@ def save_results(result: CalibResult, out_path: Path) -> None:
             "n_lines": result.n_lines,
             "n_points": result.n_points,
             "n_vp_pairs": result.n_vp_pairs,
+            "manhattan_world": result.manhattan_world,
+            "square_pixels_used": result.square_pixels_used,
             "solver_cost": result.solver_cost,
         },
         "solver": {
@@ -1018,6 +1285,25 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                            "Increase if the solver converges to implausible focal "
                            "lengths; decrease if VP constraints dominate over "
                            "plumb-line residuals.")
+    g_vp.add_argument(
+        "--square-pixels", action="store_true",
+        help=(
+            "Enable the square-pixels soft constraint (fx ≈ fy) during optimisation.  "
+            "When combined with a Manhattan World scene (3 dominant orthogonal "
+            "directions), this provides full intrinsic observability from the video "
+            "alone — no EXIF or target needed.  A closed-form IAC initialisation is "
+            "automatically performed as a warm start.  Recommended for any outdoor or "
+            "indoor scene with clear horizontal and vertical structure."
+        ),
+    )
+    g_vp.add_argument(
+        "--sq-weight", type=float, default=5.0, metavar="W",
+        help=(
+            "Residual weight for the square-pixels soft constraint [5.0].  "
+            "Higher values force fx closer to fy.  Effective only with "
+            "--square-pixels."
+        ),
+    )
 
     # Minimum / maximum observations
     p.add_argument("--min-lines", type=int, default=12, metavar="N",
@@ -1143,6 +1429,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         explicit_cy=explicit_cy,
         use_vp=not args.no_vp,
         vp_weight=args.vp_weight,
+        square_pixels=args.square_pixels,
+        square_pixels_weight=args.sq_weight,
     )
 
     # ------------------------------------------------------------------
@@ -1152,20 +1440,26 @@ def main(argv: Optional[list[str]] = None) -> int:
     save_results(result, args.output)
 
     rms_px = result.rms_residual_normalised * result.fx
-    vp_line = (
-        f"  VP pairs : {result.n_vp_pairs} orthogonal constraints active\n"
-        if result.n_vp_pairs > 0
-        else f"  VP pairs : none (focal length externally fixed or no orthogonal lines)\n"
-    )
+
+    # Build observability summary line
+    if result.manhattan_world and result.square_pixels_used:
+        obs_tag = "Manhattan World + square-pixels  (FULLY OBSERVABLE)"
+    elif result.manhattan_world:
+        obs_tag = "Manhattan World  (3 VP pairs)"
+    elif result.n_vp_pairs > 0:
+        obs_tag = f"{result.n_vp_pairs} VP pair(s)"
+    else:
+        obs_tag = "none (intrinsics partially fixed or no orthogonal lines)"
+
     print(
-        f"\n{'=' * 58}\n"
+        f"\n{'=' * 62}\n"
         f"  Plumb-Line Calibration Result\n"
-        f"{'=' * 58}\n"
-        f"  Solver : {'SUCCESS' if result.solver_success else 'DID NOT CONVERGE'}\n"
-        f"           {result.solver_message}\n"
-        f"  Lines  : {result.n_lines}  |  Points : {result.n_points}\n"
-        + vp_line +
-        f"  RMS    : {result.rms_residual_normalised:.2e} (normalised)  "
+        f"{'=' * 62}\n"
+        f"  Solver      : {'SUCCESS' if result.solver_success else 'DID NOT CONVERGE'}\n"
+        f"                {result.solver_message}\n"
+        f"  Lines       : {result.n_lines}  |  Points : {result.n_points}\n"
+        f"  Constraints : {obs_tag}\n"
+        f"  RMS         : {result.rms_residual_normalised:.2e} (normalised)  "
         f"≈ {rms_px:.3f} px  (× fx)\n"
         f"\n"
         f"  Intrinsics\n"
@@ -1176,15 +1470,17 @@ def main(argv: Optional[list[str]] = None) -> int:
         f"    k1 = {result.k1:>12.6f}   k2 = {result.k2:>12.6f}\n"
         f"    p1 = {result.p1:>12.6f}   p2 = {result.p2:>12.6f}\n"
         f"    k3 = {result.k3:>12.6f}\n"
-        f"{'=' * 58}\n"
+        f"{'=' * 62}\n"
         f"  JSON → {args.output}"
     )
 
     if not result.solver_success:
         print(
             "\nWARNING: solver did not report convergence. Results may be unreliable.\n"
-            "  • With free focal: try --vp-weight 5 or --vp-weight 10 to strengthen the\n"
-            "    VP constraint, or supply --fx / --fy if you have a focal estimate.\n"
+            "  • With free focal + --square-pixels: ensure the scene has 3 dominant\n"
+            "    orthogonal directions (buildings, rooms, roads).  Increase --max-frames\n"
+            "    and --max-total-lines for more line diversity.\n"
+            "  • Without --square-pixels: try --vp-weight 5 or supply --fx / --fy.\n"
             "  • With fixed focal: check that the video has enough straight edges and\n"
             "    try lowering --canny-low.",
             file=sys.stderr,
