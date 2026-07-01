@@ -30,6 +30,10 @@ gui = [
   "PyYAML>=6.0",
   "plotly",
 ]
+plumb = [
+  "scipy>=1.10",
+  "opencv-python-headless>=4.8",
+]
 
 [tool.setuptools.packages.find]
 where = ["gui"]
